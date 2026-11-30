@@ -9,6 +9,12 @@
     "dist/**/*",
     "electron/**/*"
   ],
+  "protocols": [
+    {
+      "name": "Meridian",
+      "schemes": ["meridian"]
+    }
+  ],
   "mac": {
     "target": ["dmg"],
     "category": "public.app-category.productivity",

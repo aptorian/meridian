@@ -12,12 +12,6 @@
       "runtimeExecutable": "npx",
       "runtimeArgs": ["vite", "preview", "--host"],
       "port": 4173
-    },
-    {
-      "name": "aptorian",
-      "runtimeExecutable": "bash",
-      "runtimeArgs": ["-c", "cd /Users/adam/Desktop/aptorian && npx vite --host --port 5180"],
-      "port": 5180
     }
   ]
 }

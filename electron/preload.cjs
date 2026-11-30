@@ -1,13 +1,19 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
+function subscribe(channel, callback) {
+  const listener = (_event, payload) => callback(payload);
+  ipcRenderer.on(channel, listener);
+  return () => {
+    ipcRenderer.removeListener(channel, listener);
+  };
+}
+
 contextBridge.exposeInMainWorld("electronAPI", {
   platform: process.platform,
-  onOAuthCallback: (callback) => {
-    ipcRenderer.on("oauth-callback", (_event, url) => callback(url));
-  },
-  onUpdateAvailable: (callback) => {
-    ipcRenderer.on("update-available", (_event, info) => callback(info));
-  },
+  onOAuthCallback: (callback) => subscribe("oauth-callback", callback),
+  onUpdateAvailable: (callback) => subscribe("update-available", callback),
+  startLoopbackAuth: (authUrl) => ipcRenderer.invoke("auth-loopback-start", authUrl),
+  openExternal: (url) => ipcRenderer.invoke("open-external", url),
   minimize: () => ipcRenderer.send("window-minimize"),
   maximize: () => ipcRenderer.send("window-maximize"),
   close: () => ipcRenderer.send("window-close"),
