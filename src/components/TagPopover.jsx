@@ -17,6 +17,7 @@ export default function TagPopover({
   const sizePct = Math.max(0, ((block.endMin - block.startMin) / totalMins) * 100);
   const isLight = theme === "light";
   const anchorPct = Math.min(82, startPct + sizePct);
+  const verticalPlaceAbove = startPct + sizePct > 65;
 
   return (
     <div
@@ -33,7 +34,9 @@ export default function TagPopover({
       style={{
         position: "absolute",
         ...(isVertical
-          ? { top: `calc(${anchorPct}% + 4px)`, right: "4px", minWidth: "124px" }
+          ? verticalPlaceAbove
+            ? { bottom: `calc(${100 - startPct}% + 4px)`, right: "4px", minWidth: "124px" }
+            : { top: `calc(${anchorPct}% + 4px)`, right: "4px", minWidth: "124px" }
           : { left: `calc(${anchorPct}% + 4px)`, bottom: "4px", minWidth: "124px" }),
         background: isLight
           ? "rgba(240,232,223,0.97)"

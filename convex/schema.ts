@@ -19,6 +19,7 @@ export default defineSchema({
     name: v.optional(v.string()),
     picture: v.optional(v.string()),
     googleSub: v.optional(v.string()),
+    calendarTimeZone: v.optional(v.string()),
     createdAt: v.number(),
     lastSignInAt: v.number(),
   })
@@ -67,6 +68,8 @@ export default defineSchema({
     status: vGoogleAccountStatus,
     initialLookbackDone: v.boolean(),
     lastSyncedAt: v.optional(v.number()),
+    lastSyncStartedAt: v.optional(v.number()),
+    selectionVersion: v.optional(v.number()),
     selectionUpdatedAt: v.optional(v.number()),
     lastError: v.optional(v.string()),
     updatedAt: v.number(),
@@ -87,9 +90,28 @@ export default defineSchema({
   oauthStates: defineTable({
     nonce: v.string(),
     userId: v.id("users"),
+    clientSecretHash: v.optional(v.string()),
     returnUrl: v.string(),
     expiresAt: v.number(),
     timeZone: v.optional(v.string()),
     referenceDate: v.optional(v.string()),
-  }).index("by_nonce", ["nonce"]),
+  })
+    .index("by_nonce", ["nonce"])
+    .index("by_expires_at", ["expiresAt"]),
+
+  oauthPendingConnections: defineTable({
+    ticketHash: v.string(),
+    userId: v.id("users"),
+    clientSecretHash: v.string(),
+    googleSub: v.string(),
+    email: v.string(),
+    encryptedRefreshToken: v.string(),
+    encryptedAccessToken: v.string(),
+    accessTokenExpiresAt: v.number(),
+    calendars: v.array(vCalendarInfo),
+    timeZone: v.optional(v.string()),
+    expiresAt: v.number(),
+  })
+    .index("by_ticket_hash", ["ticketHash"])
+    .index("by_expires_at", ["expiresAt"]),
 });

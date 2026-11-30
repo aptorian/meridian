@@ -240,6 +240,17 @@ export function splitEventIntoLocalDays(
       const roundedEnd =
         endExactParts.minuteOfDay + (endExactParts.second > 0 ? 1 : 0);
       endMin = clampMinute(roundedEnd);
+      // On DST fall-back days, a timed event crossing the repeated hour
+      // (e.g., 01:45 EDT -> 01:15 EST) has wall-clock endMin <= startMin even
+      // though endMs > startMs. Derive its display end from actual duration.
+      if (
+        curDate === startParts.date &&
+        curDate === endInclusiveParts.date &&
+        endMin <= startMin &&
+        endMs - startMs >= 60_000
+      ) {
+        endMin = clampMinute(startMin + Math.round((endMs - startMs) / 60_000));
+      }
     }
 
     if (endMin > startMin) {

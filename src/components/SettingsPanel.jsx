@@ -127,8 +127,9 @@ export default function SettingsPanel({
                       padding: "6px 8px",
                       borderRadius: "6px",
                       border: t.timelineBorder,
-                      background: t.noteBg,
+                      background: t.bgLocked,
                       color: t.noteText,
+                      colorScheme: theme === "dark" ? "dark" : "light",
                       fontSize: "13px",
                       fontFamily: "'DM Sans', sans-serif",
                       outline: "none",
@@ -136,7 +137,7 @@ export default function SettingsPanel({
                     }}
                   >
                     {Array.from({ length: 24 }, (_, i) => (
-                      <option key={i} value={i} disabled={i >= hoursEnd}>
+                      <option key={i} value={i} disabled={i >= hoursEnd} style={{ background: t.bgLocked, color: t.noteText }}>
                         {i === 0 ? "12am" : i < 12 ? `${i}am` : i === 12 ? "12pm" : `${i - 12}pm`}
                       </option>
                     ))}
@@ -153,8 +154,9 @@ export default function SettingsPanel({
                       padding: "6px 8px",
                       borderRadius: "6px",
                       border: t.timelineBorder,
-                      background: t.noteBg,
+                      background: t.bgLocked,
                       color: t.noteText,
+                      colorScheme: theme === "dark" ? "dark" : "light",
                       fontSize: "13px",
                       fontFamily: "'DM Sans', sans-serif",
                       outline: "none",
@@ -162,7 +164,7 @@ export default function SettingsPanel({
                     }}
                   >
                     {Array.from({ length: 24 }, (_, i) => i + 1).map((h) => (
-                      <option key={h} value={h} disabled={h <= hoursStart}>
+                      <option key={h} value={h} disabled={h <= hoursStart} style={{ background: t.bgLocked, color: t.noteText }}>
                         {h === 24 ? "12am" : h < 12 ? `${h}am` : h === 12 ? "12pm" : `${h - 12}pm`}
                       </option>
                     ))}
@@ -508,7 +510,7 @@ export default function SettingsPanel({
                     Sign in with Google
                   </button>
                   {authError && (
-                    <div style={{ color: "#D4878F", fontSize: "11px", lineHeight: 1.4 }}>{authError}</div>
+                    <div style={{ color: theme === "dark" ? "#E89CA4" : "#a63a46", fontSize: "11px", lineHeight: 1.4 }}>{authError}</div>
                   )}
                 </div>
               )}
@@ -557,9 +559,9 @@ export default function SettingsPanel({
                     style={{
                       padding: "8px 10px",
                       borderRadius: "6px",
-                      border: "1px solid rgba(212,135,143,0.4)",
-                      background: "rgba(212,135,143,0.1)",
-                      color: "#D4878F",
+                      border: theme === "dark" ? "1px solid rgba(232,156,164,0.4)" : "1px solid rgba(166,58,70,0.35)",
+                      background: theme === "dark" ? "rgba(212,135,143,0.12)" : "rgba(166,58,70,0.08)",
+                      color: theme === "dark" ? "#E89CA4" : "#a63a46",
                       fontSize: "11px",
                       marginBottom: "10px",
                       lineHeight: 1.4,
@@ -573,8 +575,12 @@ export default function SettingsPanel({
                   {googleAccounts.map((acc) => {
                     const accountId = acc.id || acc._id;
                     const needsReconnect = acc.status === "reconnect_required";
+                    const errorColor = theme === "dark" ? "#E89CA4" : "#a63a46";
                     const calendars = acc.calendars || [];
                     const selectedSet = new Set(acc.selectedCalendarIds || []);
+                    const lastSyncedLabel = acc.lastSyncedAt
+                      ? new Date(acc.lastSyncedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+                      : null;
                     return (
                       <div
                         key={accountId || acc.googleSub}
@@ -602,11 +608,19 @@ export default function SettingsPanel({
                             >
                               {acc.email}
                             </div>
-                            {needsReconnect && (
-                              <div style={{ fontSize: "10px", color: "#D4878F", marginTop: "2px" }}>
+                            {needsReconnect ? (
+                              <div style={{ fontSize: "10px", color: errorColor, marginTop: "2px" }}>
                                 Access expired — reconnect needed
                               </div>
-                            )}
+                            ) : acc.lastError ? (
+                              <div style={{ fontSize: "10px", color: errorColor, marginTop: "2px", lineHeight: 1.3 }}>
+                                Sync issue: {acc.lastError}
+                              </div>
+                            ) : lastSyncedLabel ? (
+                              <div style={{ fontSize: "10px", color: t.quoteMuted, marginTop: "2px" }}>
+                                Synced at {lastSyncedLabel}
+                              </div>
+                            ) : null}
                           </div>
                           <div style={{ display: "flex", gap: "6px", flexShrink: 0 }}>
                             {needsReconnect && (
@@ -628,7 +642,11 @@ export default function SettingsPanel({
                             )}
                             <button
                               type="button"
-                              onClick={() => onDisconnectGoogleAccount(accountId)}
+                              onClick={() => {
+                                if (window.confirm(`Remove ${acc.email} from Google Calendar sync? Past frozen history will stay in Meridian.`)) {
+                                  onDisconnectGoogleAccount(accountId);
+                                }
+                              }}
                               style={{
                                 padding: "3px 8px",
                                 borderRadius: "6px",

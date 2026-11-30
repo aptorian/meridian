@@ -191,7 +191,7 @@ export function useBlockEditing({
   const handleTimelinePointerMove = useCallback(
     (e) => {
       if (isLocked || activeGesture) return;
-      if (e.target.closest?.(blockSelector)) {
+      if (e.target.closest?.(blockSelector) || e.target.closest?.("[data-cal-event]")) {
         setHoveredMin(null);
         return;
       }

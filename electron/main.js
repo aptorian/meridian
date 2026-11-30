@@ -190,9 +190,9 @@ function buildCallbackHtml(ok, message) {
 }
 
 function prepareLoopbackAuth() {
-  // Close any stale sessions before opening a new one
-  for (const id of Array.from(loopbackSessions.keys())) {
-    cleanupLoopbackSession(id);
+  // Cancel and settle any superseded sessions before opening a new one
+  for (const session of Array.from(loopbackSessions.values())) {
+    session.cancel();
   }
 
   return new Promise((resolve, reject) => {
@@ -209,14 +209,20 @@ function prepareLoopbackAuth() {
         resolveResult(payload);
       } else {
         bufferedResult = payload;
+        cleanupLoopbackSession(sessionId);
       }
     };
 
     const server = http.createServer((req, res) => {
       try {
+        if (req.method !== "GET") {
+          res.writeHead(405, { "Content-Type": "text/plain", Connection: "close" });
+          res.end("Method not allowed");
+          return;
+        }
         const reqUrl = new URL(req.url || "/", "http://127.0.0.1");
         if (reqUrl.pathname !== "/callback") {
-          res.writeHead(404, { "Content-Type": "text/plain" });
+          res.writeHead(404, { "Content-Type": "text/plain", Connection: "close" });
           res.end("Not found");
           return;
         }
@@ -224,8 +230,23 @@ function prepareLoopbackAuth() {
           reqUrl.searchParams.get("convexAuthError") ||
           reqUrl.searchParams.get("error") ||
           reqUrl.searchParams.get("calendar_error");
+        const hasExpectedSuccessParam =
+          reqUrl.searchParams.has("convexAuthCode") ||
+          reqUrl.searchParams.has("code") ||
+          reqUrl.searchParams.has("calendar_ticket") ||
+          reqUrl.searchParams.has("calendar_connected");
+        if (!errParam && !hasExpectedSuccessParam) {
+          res.writeHead(400, { "Content-Type": "text/html; charset=utf-8", Connection: "close" });
+          res.end(
+            buildCallbackHtml(
+              false,
+              "Missing OAuth callback parameters. Please return to Meridian and try again."
+            )
+          );
+          return;
+        }
         const ok = !errParam;
-        res.writeHead(ok ? 200 : 400, { "Content-Type": "text/html; charset=utf-8" });
+        res.writeHead(ok ? 200 : 400, { "Content-Type": "text/html; charset=utf-8", Connection: "close" });
         res.end(
           buildCallbackHtml(
             ok,
@@ -244,7 +265,7 @@ function prepareLoopbackAuth() {
           params: Object.fromEntries(reqUrl.searchParams.entries()),
         });
       } catch (err) {
-        res.writeHead(500, { "Content-Type": "text/plain" });
+        res.writeHead(500, { "Content-Type": "text/plain", Connection: "close" });
         res.end("Callback error");
         deliver({ ok: false, error: err?.message || "Callback error", params: {} });
       }
@@ -281,6 +302,7 @@ function prepareLoopbackAuth() {
           }
         },
         cancel: () => deliver({ ok: false, cancelled: true, error: "Cancelled", params: {} }),
+        fail: (err) => deliver({ ok: false, error: err?.message || "Could not open system browser", params: {} }),
       });
 
       resolve({ sessionId, redirectUri });
@@ -294,12 +316,14 @@ function waitLoopbackAuth(sessionId, authUrl) {
     return Promise.resolve({ ok: false, error: "Auth session expired", params: {} });
   }
   if (!isSafeExternalUrl(authUrl)) {
-    cleanupLoopbackSession(sessionId);
+    session.cancel();
     return Promise.reject(new Error("Blocked unsafe OAuth URL"));
   }
   return new Promise((resolve) => {
     session.attachWaiter(resolve);
-    shell.openExternal(authUrl);
+    Promise.resolve(shell.openExternal(authUrl)).catch((err) => {
+      session.fail(err);
+    });
   });
 }
 
@@ -479,8 +503,8 @@ app.on("window-all-closed", () => {
 });
 
 app.on("before-quit", () => {
-  for (const id of Array.from(loopbackSessions.keys())) {
-    cleanupLoopbackSession(id);
+  for (const session of Array.from(loopbackSessions.values())) {
+    session.cancel();
   }
   if (mainWindow) saveWindowState(mainWindow);
 });

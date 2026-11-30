@@ -4,8 +4,10 @@ import {
   DEFAULT_HOURS_START,
   FROZEN_CALENDAR_KEY,
   HOURS_KEY,
+  LAST_CLOUD_USER_KEY,
   MUTE_KEY,
   NOTES_KEY,
+  OFFLINE_DIRTY_KEY,
   QUOTE_CATEGORIES_KEY,
   STORAGE_KEY,
   TAGS_KEY,
@@ -141,18 +143,67 @@ export function readStoredQuoteCategories() {
   return ["stoic"];
 }
 
-export function readFrozenCalendarEvents() {
+export function readFrozenCalendarEvents(expectedOwnerId = null) {
   try {
-    const raw = JSON.parse(localStorage.getItem(FROZEN_CALENDAR_KEY) || "{}");
-    return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+    const raw = JSON.parse(localStorage.getItem(FROZEN_CALENDAR_KEY) || "null");
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+    // New owner-scoped format: { ownerId, days: { [dateStr]: events[] } }
+    if ("ownerId" in raw && "days" in raw) {
+      if (expectedOwnerId !== null && raw.ownerId !== expectedOwnerId) return {};
+      return raw.days && typeof raw.days === "object" && !Array.isArray(raw.days) ? raw.days : {};
+    }
+    // Legacy unscoped map: only readable offline when no authenticated owner is specified
+    if (expectedOwnerId !== null) return {};
+    return raw;
   } catch {
     return {};
   }
 }
 
-export function writeFrozenCalendarEvents(map) {
+export function writeFrozenCalendarEvents(map, ownerId = null) {
   try {
-    localStorage.setItem(FROZEN_CALENDAR_KEY, JSON.stringify(map));
+    localStorage.setItem(FROZEN_CALENDAR_KEY, JSON.stringify({ ownerId, days: map }));
+  } catch {
+    // ignore
+  }
+}
+
+export function markOfflineDirty() {
+  try {
+    localStorage.setItem(OFFLINE_DIRTY_KEY, "1");
+  } catch {
+    // ignore
+  }
+}
+
+export function clearOfflineDirty() {
+  try {
+    localStorage.removeItem(OFFLINE_DIRTY_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export function isOfflineDirty() {
+  try {
+    return localStorage.getItem(OFFLINE_DIRTY_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function readLastCloudUserId() {
+  try {
+    return localStorage.getItem(LAST_CLOUD_USER_KEY) || null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeLastCloudUserId(userId) {
+  try {
+    if (userId) localStorage.setItem(LAST_CLOUD_USER_KEY, userId);
+    else localStorage.removeItem(LAST_CLOUD_USER_KEY);
   } catch {
     // ignore
   }
@@ -164,6 +215,8 @@ export function clearUserLocalData() {
     NOTES_KEY,
     TAGS_KEY,
     FROZEN_CALENDAR_KEY,
+    OFFLINE_DIRTY_KEY,
+    LAST_CLOUD_USER_KEY,
     "timeblock-cal-enabled",
     "timeblock-cal-ids",
     "timeblock-cal-provider-token",

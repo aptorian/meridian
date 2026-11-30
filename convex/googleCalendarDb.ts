@@ -9,6 +9,7 @@ import {
 } from "./validators";
 
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
+const OAUTH_PENDING_TICKET_TTL_MS = 2 * 60 * 1000;
 
 function compareEvents(a: CalendarEvent, b: CalendarEvent): number {
   if (a.startMin !== b.startMin) return a.startMin - b.startMin;
@@ -21,6 +22,7 @@ export const createOAuthState = internalMutation({
   args: {
     nonce: v.string(),
     userId: v.id("users"),
+    clientSecretHash: v.string(),
     returnUrl: v.string(),
     timeZone: v.optional(v.string()),
     referenceDate: v.optional(v.string()),
@@ -28,9 +30,26 @@ export const createOAuthState = internalMutation({
   returns: v.null(),
   handler: async (ctx, args) => {
     const now = Date.now();
+    // Opportunistically prune expired OAuth states & pending tickets
+    const expiredStates = await ctx.db
+      .query("oauthStates")
+      .withIndex("by_expires_at", (q) => q.lt("expiresAt", now))
+      .take(25);
+    for (const row of expiredStates) {
+      await ctx.db.delete(row._id);
+    }
+    const expiredPending = await ctx.db
+      .query("oauthPendingConnections")
+      .withIndex("by_expires_at", (q) => q.lt("expiresAt", now))
+      .take(25);
+    for (const row of expiredPending) {
+      await ctx.db.delete(row._id);
+    }
+
     await ctx.db.insert("oauthStates", {
       nonce: args.nonce,
       userId: args.userId,
+      clientSecretHash: args.clientSecretHash,
       returnUrl: args.returnUrl,
       expiresAt: now + OAUTH_STATE_TTL_MS,
       timeZone: args.timeZone,
@@ -53,6 +72,7 @@ export const consumeOAuthState = internalMutation({
     v.object({
       expired: v.literal(false),
       userId: v.id("users"),
+      clientSecretHash: v.optional(v.string()),
       returnUrl: v.string(),
       timeZone: v.optional(v.string()),
       referenceDate: v.optional(v.string()),
@@ -76,10 +96,116 @@ export const consumeOAuthState = internalMutation({
     return {
       expired: false as const,
       userId: doc.userId,
+      clientSecretHash: doc.clientSecretHash,
       returnUrl: doc.returnUrl,
       timeZone: doc.timeZone,
       referenceDate: doc.referenceDate,
     };
+  },
+});
+
+export const createPendingConnection = internalMutation({
+  args: {
+    ticketHash: v.string(),
+    userId: v.id("users"),
+    clientSecretHash: v.string(),
+    googleSub: v.string(),
+    email: v.string(),
+    encryptedRefreshToken: v.string(),
+    encryptedAccessToken: v.string(),
+    accessTokenExpiresAt: v.number(),
+    calendars: v.array(vCalendarInfo),
+    timeZone: v.optional(v.string()),
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const now = Date.now();
+    await ctx.db.insert("oauthPendingConnections", {
+      ticketHash: args.ticketHash,
+      userId: args.userId,
+      clientSecretHash: args.clientSecretHash,
+      googleSub: args.googleSub,
+      email: args.email,
+      encryptedRefreshToken: args.encryptedRefreshToken,
+      encryptedAccessToken: args.encryptedAccessToken,
+      accessTokenExpiresAt: args.accessTokenExpiresAt,
+      calendars: args.calendars,
+      timeZone: args.timeZone,
+      expiresAt: now + OAUTH_PENDING_TICKET_TTL_MS,
+    });
+    return null;
+  },
+});
+
+export const consumePendingConnection = internalMutation({
+  args: {
+    ticketHash: v.string(),
+    userId: v.id("users"),
+    clientSecretHash: v.string(),
+  },
+  returns: v.union(
+    v.null(),
+    v.object({
+      googleSub: v.string(),
+      email: v.string(),
+      encryptedRefreshToken: v.string(),
+      encryptedAccessToken: v.string(),
+      accessTokenExpiresAt: v.number(),
+      calendars: v.array(vCalendarInfo),
+      timeZone: v.optional(v.string()),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    const doc = await ctx.db
+      .query("oauthPendingConnections")
+      .withIndex("by_ticket_hash", (q) => q.eq("ticketHash", args.ticketHash))
+      .unique();
+    if (!doc) {
+      return null;
+    }
+    const now = Date.now();
+    if (doc.expiresAt < now) {
+      await ctx.db.delete(doc._id);
+      return null;
+    }
+    // Verify BOTH the authenticated Meridian user AND the initiating browser/client secret.
+    if (doc.userId !== args.userId || doc.clientSecretHash !== args.clientSecretHash) {
+      return null;
+    }
+    await ctx.db.delete(doc._id);
+    return {
+      googleSub: doc.googleSub,
+      email: doc.email,
+      encryptedRefreshToken: doc.encryptedRefreshToken,
+      encryptedAccessToken: doc.encryptedAccessToken,
+      accessTokenExpiresAt: doc.accessTokenExpiresAt,
+      calendars: doc.calendars,
+      timeZone: doc.timeZone,
+    };
+  },
+});
+
+/**
+ * Resolves the canonical calendar time zone for a Meridian account so devices
+ * in different time zones cannot freeze the wrong week. Initializes from the
+ * first valid synced time zone if unset.
+ */
+export const getOrInitUserCalendarTimeZone = internalMutation({
+  args: {
+    userId: v.id("users"),
+    fallbackTimeZone: v.string(),
+  },
+  returns: v.string(),
+  handler: async (ctx, args) => {
+    const user = await ctx.db.get(args.userId);
+    if (!user) return args.fallbackTimeZone;
+    if (user.calendarTimeZone) {
+      return user.calendarTimeZone;
+    }
+    await ctx.db.patch(user._id, {
+      calendarTimeZone: args.fallbackTimeZone,
+    });
+    return args.fallbackTimeZone;
   },
 });
 
@@ -157,6 +283,7 @@ export const upsertGoogleAccount = internalMutation({
         calendars: args.calendars,
         selectedCalendarIds,
         status: "connected",
+        selectionVersion: (existing.selectionVersion ?? 0) + 1,
         selectionUpdatedAt: now,
         lastError: undefined,
         updatedAt: now,
@@ -177,6 +304,8 @@ export const upsertGoogleAccount = internalMutation({
       status: "connected",
       initialLookbackDone: false,
       lastSyncedAt: undefined,
+      lastSyncStartedAt: undefined,
+      selectionVersion: 1,
       selectionUpdatedAt: now,
       lastError: undefined,
       updatedAt: now,
@@ -284,10 +413,15 @@ export const updateAccountCalendars = internalMutation({
     accountId: v.id("googleAccounts"),
     calendars: v.array(vCalendarInfo),
   },
-  returns: v.array(v.string()),
+  returns: v.object({
+    selectedCalendarIds: v.array(v.string()),
+    selectionVersion: v.number(),
+  }),
   handler: async (ctx, args) => {
     const existing = await ctx.db.get(args.accountId);
-    if (!existing) return [];
+    if (!existing) {
+      return { selectedCalendarIds: [], selectionVersion: 0 };
+    }
     const validIds = new Set(args.calendars.map((c) => c.id));
     const selectedCalendarIds = existing.selectedCalendarIds.filter((id) =>
       validIds.has(id),
@@ -297,7 +431,10 @@ export const updateAccountCalendars = internalMutation({
       selectedCalendarIds,
       updatedAt: Date.now(),
     });
-    return selectedCalendarIds;
+    return {
+      selectedCalendarIds,
+      selectionVersion: existing.selectionVersion ?? 0,
+    };
   },
 });
 
@@ -366,8 +503,12 @@ export const commitCalendarSync = internalMutation({
     syncStartedAt: v.number(),
     activeStart: v.string(),
     activeEnd: v.string(),
-    syncedAccountIds: v.array(v.id("googleAccounts")),
-    preservedAccountIds: v.array(v.id("googleAccounts")),
+    syncedAccounts: v.array(
+      v.object({
+        accountId: v.id("googleAccounts"),
+        fetchedSelectionVersion: v.number(),
+      }),
+    ),
     lookbackCompletedAccountIds: v.array(v.id("googleAccounts")),
     activeEventsByDate: v.record(v.string(), v.array(vCalendarEvent)),
     lookbackEventsByDate: v.record(v.string(), v.array(vCalendarEvent)),
@@ -389,22 +530,25 @@ export const commitCalendarSync = internalMutation({
       .withIndex("by_user", (q) => q.eq("userId", args.userId))
       .collect();
     const liveSelectedByAccount = new Map<string, Set<string>>();
-    const staleAccounts = new Set<string>();
+    const liveAccountMap = new Map(liveAccounts.map((acc) => [acc._id, acc]));
     for (const acc of liveAccounts) {
       liveSelectedByAccount.set(acc._id, new Set(acc.selectedCalendarIds));
-      if (
-        (acc.lastSyncedAt ?? 0) > args.syncStartedAt ||
-        (acc.selectionUpdatedAt ?? 0) > args.syncStartedAt
-      ) {
-        staleAccounts.add(acc._id);
-      }
     }
 
-    const effectiveSyncedAccountSet = new Set<string>(
-      args.syncedAccountIds.filter(
-        (id) => liveSelectedByAccount.has(id) && !staleAccounts.has(id),
-      ),
-    );
+    const effectiveSyncedAccountSet = new Set<string>();
+    for (const entry of args.syncedAccounts) {
+      const acc = liveAccountMap.get(entry.accountId);
+      if (!acc) continue;
+      // Use monotonic sync start time (not finish time!) and exact selectionVersion
+      // so a newer overlapping sync never loses to an older sync that finished later.
+      const supersededByNewerSync =
+        (acc.lastSyncStartedAt ?? 0) > args.syncStartedAt;
+      const selectionChanged =
+        (acc.selectionVersion ?? 0) !== entry.fetchedSelectionVersion;
+      if (!supersededByNewerSync && !selectionChanged) {
+        effectiveSyncedAccountSet.add(entry.accountId);
+      }
+    }
 
     const isEventStillAllowed = (ev: { accountId: string; calendarId: string }) => {
       const allowedCals = liveSelectedByAccount.get(ev.accountId);
@@ -502,13 +646,15 @@ export const commitCalendarSync = internalMutation({
     }
 
     const lookbackDoneSet = new Set<string>(args.lookbackCompletedAccountIds);
-    for (const accountId of args.syncedAccountIds) {
+    for (const entry of args.syncedAccounts) {
+      const accountId = entry.accountId;
       if (!effectiveSyncedAccountSet.has(accountId)) continue;
       const account = await ctx.db.get(accountId);
       if (!account || account.userId !== args.userId) continue;
       await ctx.db.patch(accountId, {
         status: "connected",
         lastSyncedAt: now,
+        lastSyncStartedAt: args.syncStartedAt,
         lastError: undefined,
         ...(lookbackDoneSet.has(accountId) ? { initialLookbackDone: true } : {}),
         updatedAt: now,

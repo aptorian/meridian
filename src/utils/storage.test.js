@@ -13,10 +13,14 @@ import {
   THEME_KEY,
 } from "../constants/storage";
 import {
+  clearOfflineDirty,
   clearUserLocalData,
+  isOfflineDirty,
+  markOfflineDirty,
   parseNotesObject,
   readAllStoredBlocks,
   readFrozenCalendarEvents,
+  readLastCloudUserId,
   readStoredDarkVariant,
   readStoredHours,
   readStoredMuted,
@@ -26,6 +30,7 @@ import {
   readStoredTheme,
   writeAllStoredBlocks,
   writeFrozenCalendarEvents,
+  writeLastCloudUserId,
   writeStoredHours,
   writeStoredNotes,
 } from "./storage";
@@ -206,10 +211,18 @@ describe("storage utilities", () => {
       expect(readFrozenCalendarEvents()).toEqual({});
 
       const frozen = {
-        "2026-11-20": [{ key: "a:c:1:2026-11-20", title: "Past Sync", startMin: 540, endMin: 600 }],
+        "2026-11-20": [{ key: "sub:c:1:540", title: "Past Sync", startMin: 540, endMin: 600 }],
       };
-      writeFrozenCalendarEvents(frozen);
-      expect(readFrozenCalendarEvents()).toEqual(frozen);
+      writeFrozenCalendarEvents(frozen, "user_a");
+      expect(readFrozenCalendarEvents("user_a")).toEqual(frozen);
+      expect(readFrozenCalendarEvents("user_b")).toEqual({});
+
+      markOfflineDirty();
+      writeLastCloudUserId("user_a");
+      expect(isOfflineDirty()).toBe(true);
+      expect(readLastCloudUserId()).toBe("user_a");
+      clearOfflineDirty();
+      expect(isOfflineDirty()).toBe(false);
     });
 
     it("clears all user data and legacy calendar keys while keeping local UI preferences", () => {

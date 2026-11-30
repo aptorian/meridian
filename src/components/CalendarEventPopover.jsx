@@ -15,11 +15,14 @@ export default function CalendarEventPopover({
   hoursStart,
   hoursEnd,
   isVertical = false,
+  compact = false,
   theme,
   t,
   onOpenMeetingLink,
   onMouseEnter,
   onMouseLeave,
+  onFocus,
+  onBlur,
   onClose,
 }) {
   if (!event) return null;
@@ -31,6 +34,7 @@ export default function CalendarEventPopover({
   const clampedEnd = Math.min(rangeEndMin, event.endMin);
   const startPct = ((clampedStart - rangeStartMin) / totalMins) * 100;
   const sizePct = Math.max(0, ((clampedEnd - clampedStart) / totalMins) * 100);
+  const endPct = Math.min(100, startPct + sizePct);
   const centerPct = startPct + sizePct / 2;
 
   const isLight = theme === "light";
@@ -41,16 +45,23 @@ export default function CalendarEventPopover({
     event.accountEmail &&
     event.calendarName &&
     event.accountEmail.toLowerCase() !== event.calendarName.toLowerCase();
+  const secondaryTextColor = isLight || t.isInk ? t.timeRangeText : "rgba(255,255,255,0.68)";
 
   let positionStyle;
   if (isVertical) {
-    const placeAbove = startPct > 65;
-    positionStyle = placeAbove
-      ? { bottom: `calc(${100 - startPct}% + 6px)`, left: "8px", right: "8px" }
-      : { top: `calc(${Math.min(82, startPct + sizePct)}% + 6px)`, left: "8px", right: "8px" };
-  } else if (centerPct < 18) {
+    // Flip above whenever the event ends in the lower half so tall popovers
+    // never clip past the vertical timeline container's bottom edge.
+    const placeAbove = endPct > 55;
+    if (placeAbove && startPct >= 30) {
+      positionStyle = { bottom: `calc(${100 - startPct}% + 6px)`, left: "8px", right: "8px" };
+    } else if (placeAbove) {
+      positionStyle = { top: "8px", left: "8px", right: "8px" };
+    } else {
+      positionStyle = { top: `calc(${Math.min(55, endPct)}% + 6px)`, left: "8px", right: "8px" };
+    }
+  } else if (centerPct < 22) {
     positionStyle = { top: "calc(100% + 8px)", left: "0px" };
-  } else if (centerPct > 82) {
+  } else if (centerPct > 78) {
     positionStyle = { top: "calc(100% + 8px)", right: "0px" };
   } else {
     positionStyle = { top: "calc(100% + 8px)", left: `${centerPct}%`, transform: "translateX(-50%)" };
@@ -63,21 +74,23 @@ export default function CalendarEventPopover({
       aria-label={event.title}
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}
+      onFocus={onFocus}
+      onBlur={onBlur}
       onPointerDown={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
       style={{
         position: "absolute",
         ...positionStyle,
-        minWidth: isVertical ? undefined : "220px",
-        maxWidth: isVertical ? undefined : "290px",
+        minWidth: isVertical ? undefined : compact ? "185px" : "220px",
+        maxWidth: isVertical ? undefined : compact ? "min(250px, calc(100vw - 48px))" : "min(290px, calc(100vw - 32px))",
         background: isLight
           ? "rgba(246,240,233,0.98)"
           : t.isInk
             ? "rgba(250,250,250,0.98)"
             : "rgba(26,26,32,0.97)",
         backdropFilter: "blur(12px)",
-        border: isLight || t.isInk ? "1px solid rgba(0,0,0,0.12)" : "1px solid rgba(255,255,255,0.12)",
+        border: isLight || t.isInk ? "1px solid rgba(0,0,0,0.12)" : "1px solid rgba(255,255,255,0.14)",
         borderRadius: "10px",
         boxShadow: isLight || t.isInk ? "0 8px 24px rgba(0,0,0,0.14)" : "0 10px 28px rgba(0,0,0,0.5)",
         padding: "10px 12px",
@@ -104,7 +117,7 @@ export default function CalendarEventPopover({
             style={{
               fontSize: "10.5px",
               fontFamily: "'DM Sans', sans-serif",
-              color: t.timeRangeText,
+              color: secondaryTextColor,
               whiteSpace: "nowrap",
               overflow: "hidden",
               textOverflow: "ellipsis",
@@ -117,12 +130,11 @@ export default function CalendarEventPopover({
           style={{
             fontSize: "9.5px",
             fontFamily: "'DM Sans', sans-serif",
-            color: t.quoteMuted,
-            opacity: 0.85,
+            color: secondaryTextColor,
             flexShrink: 0,
             padding: "1px 5px",
             borderRadius: "4px",
-            background: isLight || t.isInk ? "rgba(0,0,0,0.05)" : "rgba(255,255,255,0.06)",
+            background: isLight || t.isInk ? "rgba(0,0,0,0.06)" : "rgba(255,255,255,0.09)",
           }}
         >
           Google
@@ -148,7 +160,7 @@ export default function CalendarEventPopover({
         style={{
           fontSize: "11px",
           fontFamily: "'DM Sans', sans-serif",
-          color: t.timeRangeText,
+          color: secondaryTextColor,
         }}
       >
         {formatTime(event.startMin)} – {formatTime(event.endMin)} · {durationLabel}
@@ -157,9 +169,9 @@ export default function CalendarEventPopover({
       {showAccountEmail && (
         <div
           style={{
-            fontSize: "10px",
+            fontSize: "10.5px",
             fontFamily: "'DM Sans', sans-serif",
-            color: t.quoteMuted,
+            color: secondaryTextColor,
             whiteSpace: "nowrap",
             overflow: "hidden",
             textOverflow: "ellipsis",

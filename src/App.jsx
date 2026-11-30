@@ -11,6 +11,7 @@ import { THEMES, VALID_DARK_VARIANTS, getActiveColors, getActiveTheme } from "./
 import { useBlockEditing } from "./hooks/useBlockEditing";
 import { isSafeHttpUrl, sanitizeNoteHtml } from "./utils/sanitize";
 import {
+  markOfflineDirty,
   readAllStoredBlocks,
   readFrozenCalendarEvents,
   readStoredDarkVariant,
@@ -116,16 +117,21 @@ function MeridianApp({ cloud }) {
     [localTags, remoteSettings]
   );
 
+  const currentOwnerId = cloud.user?.id || null;
+
   const blocksByDate = useMemo(() => {
     const base = isCloudActive && cloud.cloudState.blocksByDate ? cloud.cloudState.blocksByDate : localBlocksByDate;
     const draftKeys = Object.keys(draftBlocksByDate);
     if (draftKeys.length === 0) return base;
-    const merged = { ...base };
+    let merged = null;
     for (const dateStr of draftKeys) {
-      merged[dateStr] = draftBlocksByDate[dateStr].blocks;
+      const entry = draftBlocksByDate[dateStr];
+      if (!entry || entry.ownerId !== currentOwnerId) continue;
+      if (!merged) merged = { ...base };
+      merged[dateStr] = entry.blocks;
     }
-    return merged;
-  }, [cloud.cloudState, draftBlocksByDate, isCloudActive, localBlocksByDate]);
+    return merged || base;
+  }, [cloud.cloudState, currentOwnerId, draftBlocksByDate, isCloudActive, localBlocksByDate]);
 
   const notesByColumn = useMemo(() => {
     if (!isCloudActive || !cloud.cloudState.notesByColumn) return localNotesByColumn;
@@ -145,17 +151,22 @@ function MeridianApp({ cloud }) {
   }, [isCloudActive, localNotesVersion, notesByColumn]);
 
   const calendarEventsByDate = useMemo(() => {
-    const merged = { ...localFrozenCalendar };
-    const remoteDays = cloud.cloudState?.calendarDays;
-    if (remoteDays && typeof remoteDays === "object") {
-      for (const [dateStr, dayDoc] of Object.entries(remoteDays)) {
-        if (Array.isArray(dayDoc?.events)) {
-          merged[dateStr] = dayDoc.events;
+    // When signed in, read strictly from the authenticated user's Convex calendarDays
+    // so cached frozen events from a prior session can never bleed across accounts.
+    if (isCloudActive) {
+      const remoteDays = cloud.cloudState?.calendarDays;
+      const map = {};
+      if (remoteDays && typeof remoteDays === "object") {
+        for (const [dateStr, dayDoc] of Object.entries(remoteDays)) {
+          if (Array.isArray(dayDoc?.events)) {
+            map[dateStr] = dayDoc.events;
+          }
         }
       }
+      return map;
     }
-    return merged;
-  }, [cloud.cloudState?.calendarDays, localFrozenCalendar]);
+    return currentOwnerId ? {} : localFrozenCalendar;
+  }, [cloud.cloudState?.calendarDays, currentOwnerId, isCloudActive, localFrozenCalendar]);
 
   // Mirror live cloud data into localStorage cache (pure external-system side effect, no setState)
   useEffect(() => {
@@ -172,10 +183,10 @@ function MeridianApp({ cloud }) {
         }
       }
       if (Object.keys(frozenOnly).length > 0) {
-        writeFrozenCalendarEvents(frozenOnly);
+        writeFrozenCalendarEvents(frozenOnly, currentOwnerId);
       }
     }
-  }, [cloud.cloudState, hours.end, hours.start, isCloudActive, notesByColumn]);
+  }, [cloud.cloudState, currentOwnerId, hours.end, hours.start, isCloudActive, notesByColumn]);
 
   const t = useMemo(() => getActiveTheme(theme, darkVariant), [theme, darkVariant]);
   const activeColors = useMemo(() => getActiveColors(theme, darkVariant), [theme, darkVariant]);
@@ -221,6 +232,7 @@ function MeridianApp({ cloud }) {
     document.body.style.backgroundColor = t.bgLocked;
     document.body.style.color = t.noteText;
     const root = document.documentElement;
+    root.style.colorScheme = theme === "dark" ? "dark" : "light";
     root.style.setProperty("--m-note-placeholder", t.notePlaceholder);
     root.style.setProperty("--m-note-border", t.noteBorder);
     root.style.setProperty("--m-note-text", t.noteText);
@@ -253,10 +265,16 @@ function MeridianApp({ cloud }) {
     (dateStr, updaterOrBlocks, shouldPersist = false, change = null) => {
       const current = blocksByDateRef.current[dateStr] || [];
       const nextDay = typeof updaterOrBlocks === "function" ? updaterOrBlocks(current) : updaterOrBlocks;
+      if (!shouldPersist && nextDay === current) {
+        return;
+      }
       const version = ++draftVersionRef.current;
 
       if (!shouldPersist) {
-        setDraftBlocksByDate((prev) => ({ ...prev, [dateStr]: { version, blocks: nextDay } }));
+        setDraftBlocksByDate((prev) => ({
+          ...prev,
+          [dateStr]: { ownerId: currentOwnerId, version, blocks: nextDay },
+        }));
         if (!isCloudActive) {
           setLocalBlocksByDate((prev) => ({ ...prev, [dateStr]: nextDay }));
         }
@@ -268,8 +286,13 @@ function MeridianApp({ cloud }) {
       setLocalBlocksByDate(nextAll);
 
       if (cloud.user) {
-        setDraftBlocksByDate((prev) => ({ ...prev, [dateStr]: { version, blocks: nextDay } }));
-        Promise.resolve(cloud.persistBlockChange(dateStr, nextDay, change)).finally(() => {
+        setDraftBlocksByDate((prev) => ({
+          ...prev,
+          [dateStr]: { ownerId: currentOwnerId, version, blocks: nextDay },
+        }));
+        Promise.resolve(cloud.persistBlockChange(dateStr, nextDay, change)).then((ok) => {
+          // Only clear optimistic draft if cloud save succeeded; preserve failed edits locally
+          if (ok === false) return;
           setDraftBlocksByDate((prev) => {
             if (!prev[dateStr] || prev[dateStr].version !== version) return prev;
             const copy = { ...prev };
@@ -278,15 +301,16 @@ function MeridianApp({ cloud }) {
           });
         });
       } else {
+        markOfflineDirty();
         setDraftBlocksByDate((prev) => {
-          if (!prev[dateStr] || prev[dateStr].version !== version) return prev;
+          if (!prev[dateStr]) return prev;
           const copy = { ...prev };
           delete copy[dateStr];
           return copy;
         });
       }
     },
-    [cloud, isCloudActive]
+    [cloud, currentOwnerId, isCloudActive]
   );
 
   const setCurrentBlocks = useCallback(
@@ -336,6 +360,7 @@ function MeridianApp({ cloud }) {
         if (prev[columnKey] === cleanHtml) return prev;
         const next = { ...prev, [columnKey]: cleanHtml };
         writeStoredNotes(next);
+        if (!cloud.user) markOfflineDirty();
         return next;
       });
       cloud.persistNoteColumn(columnKey, cleanHtml);
@@ -346,12 +371,14 @@ function MeridianApp({ cloud }) {
   const handleCycleTheme = useCallback(() => {
     const next = theme === "light" ? "dark" : theme === "dark" ? "ink" : "light";
     setLocalTheme(next);
+    if (!cloud.user) markOfflineDirty();
     cloud.persistSettings({ theme: next });
   }, [cloud, theme]);
 
   const handleSetDarkVariant = useCallback(
     (variant) => {
       setLocalDarkVariant(variant);
+      if (!cloud.user) markOfflineDirty();
       cloud.persistSettings({ darkVariant: variant });
     },
     [cloud]
@@ -360,6 +387,7 @@ function MeridianApp({ cloud }) {
   const handleToggleMute = useCallback(() => {
     const next = !isMuted;
     setLocalMuted(next);
+    if (!cloud.user) markOfflineDirty();
     cloud.persistSettings({ muted: next });
   }, [cloud, isMuted]);
 
@@ -368,6 +396,7 @@ function MeridianApp({ cloud }) {
       if (start >= end || start < 0 || end > 24) return;
       setLocalHours({ start, end });
       writeStoredHours(start, end);
+      if (!cloud.user) markOfflineDirty();
       cloud.persistSettings({ hoursStart: start, hoursEnd: end });
     },
     [cloud]
@@ -396,6 +425,7 @@ function MeridianApp({ cloud }) {
       }
       const nextTags = [...tags, { id: newTagId, name, colorIndex }];
       setLocalTags(nextTags);
+      if (!cloud.user) markOfflineDirty();
       cloud.persistSettings({ tags: nextTags });
     },
     [activeColors.length, cloud, notesByColumn._general, tags]
@@ -405,6 +435,7 @@ function MeridianApp({ cloud }) {
     (tagId, colorIndex) => {
       const nextTags = tags.map((tg) => (tg.id === tagId ? { ...tg, colorIndex } : tg));
       setLocalTags(nextTags);
+      if (!cloud.user) markOfflineDirty();
       cloud.persistSettings({ tags: nextTags });
     },
     [cloud, tags]
@@ -427,15 +458,26 @@ function MeridianApp({ cloud }) {
     (tagId) => {
       const target = tags.find((tg) => tg.id === tagId);
       const fallbackColor = target ? target.colorIndex : 0;
+      const now = Date.now();
+      const stripTag = (dayList) =>
+        dayList.map((b) => (b.tagId === tagId ? { ...b, tagId: null, colorIndex: fallbackColor, updatedAt: now } : b));
       const nextAll = {};
       for (const [dateStr, dayList] of Object.entries(blocksByDateRef.current)) {
-        nextAll[dateStr] = dayList.map((b) =>
-          b.tagId === tagId ? { ...b, tagId: null, colorIndex: fallbackColor, updatedAt: Date.now() } : b
-        );
+        nextAll[dateStr] = stripTag(dayList);
       }
       setLocalBlocksByDate(nextAll);
+      setDraftBlocksByDate((prev) => {
+        const keys = Object.keys(prev);
+        if (keys.length === 0) return prev;
+        const nextDrafts = {};
+        for (const k of keys) {
+          nextDrafts[k] = { ...prev[k], blocks: stripTag(prev[k].blocks) };
+        }
+        return nextDrafts;
+      });
       writeAllStoredBlocks(nextAll);
       setLocalTags((prev) => prev.filter((tg) => tg.id !== tagId));
+      if (!cloud.user) markOfflineDirty();
       cloud.persistDeleteTag(tagId);
     },
     [cloud, tags]
@@ -448,6 +490,7 @@ function MeridianApp({ cloud }) {
         : [...quoteCategories, cat];
       if (next.length === 0) return;
       setLocalQuoteCategories(next);
+      if (!cloud.user) markOfflineDirty();
       cloud.persistSettings({ quoteCategories: next });
     },
     [cloud, quoteCategories]

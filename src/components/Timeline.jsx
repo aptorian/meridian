@@ -114,6 +114,7 @@ export default function Timeline({
   const [timelineWidth, setTimelineWidth] = useState(1000);
   const [hoveredCalKey, setHoveredCalKey] = useState(null);
   const [pinnedCalKey, setPinnedCalKey] = useState(null);
+  const [focusedCalKey, setFocusedCalKey] = useState(null);
   const calCloseTimerRef = useRef(null);
 
   const clearCalCloseTimer = useCallback(() => {
@@ -394,8 +395,12 @@ export default function Timeline({
               onFocus={() => {
                 clearCalCloseTimer();
                 setHoveredCalKey(evKey);
+                setFocusedCalKey(evKey);
               }}
-              onBlur={scheduleCalHoverClose}
+              onBlur={() => {
+                setFocusedCalKey((prev) => (prev === evKey ? null : prev));
+                scheduleCalHoverClose();
+              }}
               onPointerDown={(e) => e.stopPropagation()}
               onClick={(e) => {
                 e.stopPropagation();
@@ -443,7 +448,8 @@ export default function Timeline({
                 overflow: "hidden",
                 boxSizing: "border-box",
                 outline: "none",
-                transition: "background 0.15s ease",
+                boxShadow: focusedCalKey === evKey ? `0 0 0 2px ${accentColor}` : "none",
+                transition: "background 0.15s ease, box-shadow 0.15s ease",
               }}
             >
               <span
@@ -880,11 +886,14 @@ export default function Timeline({
             hoursStart={hoursStart}
             hoursEnd={hoursEnd}
             isVertical={isVertical}
+            compact={compact}
             theme={theme}
             t={t}
             onOpenMeetingLink={openMeetingLink}
             onMouseEnter={clearCalCloseTimer}
             onMouseLeave={scheduleCalHoverClose}
+            onFocus={clearCalCloseTimer}
+            onBlur={scheduleCalHoverClose}
             onClose={closeCalPopover}
           />
         )}

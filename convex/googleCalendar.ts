@@ -19,7 +19,7 @@ import {
   todayInTimeZone,
   zonedMidnightToUtcMs,
 } from "./calendarTime";
-import { decryptSecret, encryptSecret, generateRandomToken } from "./crypto";
+import { decryptSecret, encryptSecret, generateRandomToken, sha256Hex } from "./crypto";
 import { assertAllowedReturnUrl } from "./redirectPolicy";
 import {
   vCalendarInfo,
@@ -100,6 +100,16 @@ type GoogleEventsListResponse = {
   }>;
   nextPageToken?: string;
 };
+
+async function requireActionUserId(ctx: ActionCtx): Promise<Id<"users">> {
+  const userId = await getAuthUserId(
+    ctx as unknown as Parameters<typeof getAuthUserId>[0],
+  );
+  if (userId === null) {
+    throw new ConvexError("Unauthenticated");
+  }
+  return userId as Id<"users">;
+}
 
 function getGoogleCalendarCredentials(): {
   clientId: string;
@@ -416,6 +426,7 @@ type AccountSyncOutcome =
   | {
       kind: "synced";
       accountId: Id<"googleAccounts">;
+      fetchedSelectionVersion: number;
       lookbackCompleted: boolean;
       activeEventsByDate: Record<string, CalendarEvent[]>;
       lookbackEventsByDate: Record<string, CalendarEvent[]>;
@@ -447,7 +458,10 @@ async function syncSingleAccount(
 
     // 1. Refresh calendar list and sync selectedCalendarIds.
     const calendars = await fetchGoogleCalendarList(fetcher);
-    const selectedIds = await ctx.runMutation(
+    const {
+      selectedCalendarIds: selectedIds,
+      selectionVersion: fetchedSelectionVersion,
+    } = await ctx.runMutation(
       internal.googleCalendarDb.updateAccountCalendars,
       {
         accountId: account._id,
@@ -509,7 +523,9 @@ async function syncSingleAccount(
 
           for (const seg of segments) {
             const calendarEvent: CalendarEvent = {
-              key: `${account._id}:${cal.id}:${ev.id}:${seg.startMin}`,
+              // Key on stable googleSub (not mutable account._id) so disconnecting
+              // and reconnecting the same Google account never duplicates frozen history.
+              key: `${account.googleSub}:${cal.id}:${ev.id}:${seg.startMin}`,
               googleEventId: ev.id,
               accountId: account._id,
               accountEmail: account.email,
@@ -549,6 +565,7 @@ async function syncSingleAccount(
     return {
       kind: "synced",
       accountId: account._id,
+      fetchedSelectionVersion,
       lookbackCompleted: needLookback,
       activeEventsByDate,
       lookbackEventsByDate,
@@ -586,7 +603,7 @@ async function runSyncRollingWindow(
   args: {
     userId: Id<"users">;
     timeZone: string;
-    referenceDate: string;
+    referenceDate?: string;
   },
 ): Promise<{
   activeStart: string;
@@ -598,7 +615,17 @@ async function runSyncRollingWindow(
   insertedLookbackDays: number;
 }> {
   const syncStartedAt = Date.now();
-  const activeStart = getMondayOfWeek(args.referenceDate);
+  // Use a single canonical time zone per Meridian account so devices in
+  // different time zones cannot prematurely freeze the active week.
+  const canonicalTimeZone = await ctx.runMutation(
+    internal.googleCalendarDb.getOrInitUserCalendarTimeZone,
+    {
+      userId: args.userId,
+      fallbackTimeZone: isValidTimeZone(args.timeZone) ? args.timeZone : "UTC",
+    },
+  );
+  const referenceDate = todayInTimeZone(canonicalTimeZone);
+  const activeStart = getMondayOfWeek(referenceDate);
   const activeEnd = addDays(activeStart, 20); // This week (7d) + next 2 weeks (14d)
   const lookbackStart = addDays(activeStart, -14);
 
@@ -622,7 +649,7 @@ async function runSyncRollingWindow(
   const outcomes = await Promise.all(
     connectedAccounts.map((account) =>
       syncSingleAccount(ctx, account, {
-        timeZone: args.timeZone,
+        timeZone: canonicalTimeZone,
         activeStart,
         activeEnd,
         lookbackStart,
@@ -631,8 +658,10 @@ async function runSyncRollingWindow(
     ),
   );
 
-  const syncedAccountIds: Id<"googleAccounts">[] = [];
-  const preservedAccountIds: Id<"googleAccounts">[] = [];
+  const syncedAccounts: Array<{
+    accountId: Id<"googleAccounts">;
+    fetchedSelectionVersion: number;
+  }> = [];
   const lookbackCompletedAccountIds: Id<"googleAccounts">[] = [];
   const mergedActiveEvents: Record<string, CalendarEvent[]> = {};
   const mergedLookbackEvents: Record<string, CalendarEvent[]> = {};
@@ -642,7 +671,10 @@ async function runSyncRollingWindow(
 
   for (const outcome of outcomes) {
     if (outcome.kind === "synced") {
-      syncedAccountIds.push(outcome.accountId);
+      syncedAccounts.push({
+        accountId: outcome.accountId,
+        fetchedSelectionVersion: outcome.fetchedSelectionVersion,
+      });
       if (outcome.lookbackCompleted) {
         lookbackCompletedAccountIds.push(outcome.accountId);
       }
@@ -657,9 +689,8 @@ async function runSyncRollingWindow(
     } else if (outcome.kind === "reconnect_required") {
       reconnectRequiredAccounts += 1;
     } else {
-      // Transient failure: preserve that account's previously cached active-window events.
+      // Transient failure: leave that account's previously cached active-window events untouched.
       failedAccounts += 1;
-      preservedAccountIds.push(outcome.accountId);
     }
   }
 
@@ -671,8 +702,7 @@ async function runSyncRollingWindow(
       syncStartedAt,
       activeStart,
       activeEnd,
-      syncedAccountIds,
-      preservedAccountIds,
+      syncedAccounts,
       lookbackCompletedAccountIds,
       activeEventsByDate: mergedActiveEvents,
       lookbackEventsByDate: mergedLookbackEvents,
@@ -682,7 +712,7 @@ async function runSyncRollingWindow(
   return {
     activeStart,
     activeEnd,
-    syncedAccounts: syncedAccountIds.length,
+    syncedAccounts: syncedAccounts.length,
     reconnectRequiredAccounts,
     failedAccounts,
     updatedActiveDays: committed.updatedActiveDays,
@@ -737,7 +767,9 @@ export const listGoogleAccounts = query({
 });
 
 /**
- * Generates a Google Calendar OAuth URL with a short-lived CSRF state nonce.
+ * Generates a Google Calendar OAuth URL with a short-lived CSRF state nonce
+ * and a client-held secret that must be presented by the initiating
+ * authenticated Meridian session to redeem the resulting connection ticket.
  */
 export const createGoogleConnectUrl = action({
   args: {
@@ -748,12 +780,10 @@ export const createGoogleConnectUrl = action({
   },
   returns: v.object({
     url: v.string(),
+    clientSecret: v.string(),
   }),
   handler: async (ctx, args) => {
-    const userId = await getAuthUserId(ctx);
-    if (userId === null) {
-      throw new ConvexError("Unauthenticated");
-    }
+    const userId = await requireActionUserId(ctx);
 
     const returnUrl = assertAllowedReturnUrl(args.returnUrl);
     if (args.timeZone !== undefined) {
@@ -766,10 +796,13 @@ export const createGoogleConnectUrl = action({
     const { clientId } = getGoogleCalendarCredentials();
     const redirectUri = getGoogleCallbackUri();
     const nonce = generateRandomToken(32);
+    const clientSecret = generateRandomToken(32);
+    const clientSecretHash = await sha256Hex(clientSecret);
 
     await ctx.runMutation(internal.googleCalendarDb.createOAuthState, {
       nonce,
       userId,
+      clientSecretHash,
       returnUrl,
       timeZone: args.timeZone,
       referenceDate: args.referenceDate,
@@ -788,14 +821,15 @@ export const createGoogleConnectUrl = action({
       url.searchParams.set("login_hint", args.loginHint.trim());
     }
 
-    return { url: url.toString() };
+    return { url: url.toString(), clientSecret };
   },
 });
 
 /**
  * Internal action invoked by `convex/http.ts` (`GET /google/callback`) to
- * complete the Google Calendar OAuth exchange, store encrypted refresh tokens,
- * fetch the calendar list, and run the initial lookback + rolling sync.
+ * exchange Google's code and issue a short-lived one-time pending ticket.
+ * Never persists the Google account directly — the initiating authenticated
+ * client must call `redeemGoogleCalendarTicket` with its clientSecret.
  */
 export const completeGoogleConnect = internalAction({
   args: {
@@ -806,9 +840,18 @@ export const completeGoogleConnect = internalAction({
   returns: v.object({
     ok: v.boolean(),
     returnUrl: v.union(v.string(), v.null()),
+    ticket: v.optional(v.string()),
     error: v.optional(v.string()),
   }),
-  handler: async (ctx, args) => {
+  handler: async (
+    ctx,
+    args,
+  ): Promise<{
+    ok: boolean;
+    returnUrl: string | null;
+    ticket?: string;
+    error?: string;
+  }> => {
     if (!args.state) {
       return { ok: false, returnUrl: null, error: "missing_state" };
     }
@@ -826,6 +869,13 @@ export const completeGoogleConnect = internalAction({
         ok: false,
         returnUrl: consumed.returnUrl,
         error: "expired_state",
+      };
+    }
+    if (!consumed.clientSecretHash) {
+      return {
+        ok: false,
+        returnUrl: consumed.returnUrl,
+        error: "invalid_state",
       };
     }
 
@@ -924,7 +974,7 @@ export const completeGoogleConnect = internalAction({
         };
       }
 
-      // 3. Encrypt refresh token (or preserve existing encrypted refresh token on reconnect).
+      // 3. Encrypt refresh & access tokens (preserving existing refresh token on reconnect).
       let encryptedRefreshToken: string;
       if (tokenData.refresh_token) {
         encryptedRefreshToken = await encryptSecret(tokenData.refresh_token);
@@ -945,6 +995,7 @@ export const completeGoogleConnect = internalAction({
         }
         encryptedRefreshToken = existing.encryptedRefreshToken;
       }
+      const encryptedAccessToken = await encryptSecret(accessToken);
 
       // 4. Fetch full calendar list.
       const calendars = await fetchGoogleCalendarList(async (url) =>
@@ -956,40 +1007,26 @@ export const completeGoogleConnect = internalAction({
         }),
       );
 
-      // 5. Upsert googleAccounts row (auto-selecting primary calendar on first connect).
-      await ctx.runMutation(internal.googleCalendarDb.upsertGoogleAccount, {
-        userId: consumed.userId,
-        googleSub: userInfo.sub,
-        email: userInfo.email,
-        encryptedRefreshToken,
-        accessToken,
-        accessTokenExpiresAt,
-        calendars,
-      });
-
-      // 6. Trigger initial sync (past 2 weeks lookback + active window).
-      // Derive today's date server-side in the user's timezone so a skewed
-      // client clock can never freeze active calendar days.
-      const syncTimeZone =
-        consumed.timeZone && isValidTimeZone(consumed.timeZone)
-          ? consumed.timeZone
-          : "UTC";
-      const syncReferenceDate = todayInTimeZone(syncTimeZone);
-
-      try {
-        await runSyncRollingWindow(ctx, {
+      // 5. Store short-lived pending ticket for authenticated client redemption.
+      const ticket = generateRandomToken(32);
+      const ticketHash = await sha256Hex(ticket);
+      await ctx.runMutation(
+        internal.googleCalendarDb.createPendingConnection,
+        {
+          ticketHash,
           userId: consumed.userId,
-          timeZone: syncTimeZone,
-          referenceDate: syncReferenceDate,
-        });
-      } catch (syncErr) {
-        console.error(
-          "Initial Google Calendar sync failed after connect:",
-          syncErr,
-        );
-      }
+          clientSecretHash: consumed.clientSecretHash,
+          googleSub: userInfo.sub,
+          email: userInfo.email,
+          encryptedRefreshToken,
+          encryptedAccessToken,
+          accessTokenExpiresAt,
+          calendars,
+          timeZone: consumed.timeZone,
+        },
+      );
 
-      return { ok: true, returnUrl: consumed.returnUrl };
+      return { ok: true, returnUrl: consumed.returnUrl, ticket };
     } catch (err) {
       console.error("completeGoogleConnect failed:", err);
       return {
@@ -998,6 +1035,78 @@ export const completeGoogleConnect = internalAction({
         error: "connect_failed",
       };
     }
+  },
+});
+
+/**
+ * Authenticated redemption step for Google Calendar OAuth: verifies both the
+ * signed-in Meridian session AND the client-held secret from `createGoogleConnectUrl`
+ * before linking the Google account and running the initial sync.
+ */
+export const redeemGoogleCalendarTicket = action({
+  args: {
+    ticket: v.string(),
+    clientSecret: v.string(),
+    timeZone: v.optional(v.string()),
+  },
+  returns: v.object({
+    ok: v.boolean(),
+    email: v.string(),
+    failedAccounts: v.number(),
+  }),
+  handler: async (
+    ctx,
+    args,
+  ): Promise<{ ok: boolean; email: string; failedAccounts: number }> => {
+    const userId = await requireActionUserId(ctx);
+    const ticketHash = await sha256Hex(args.ticket);
+    const clientSecretHash = await sha256Hex(args.clientSecret);
+
+    const pending = await ctx.runMutation(
+      internal.googleCalendarDb.consumePendingConnection,
+      {
+        ticketHash,
+        userId,
+        clientSecretHash,
+      },
+    );
+    if (!pending) {
+      throw new ConvexError(
+        "Google Calendar connection expired or could not be verified. Please try again.",
+      );
+    }
+
+    const accessToken = await decryptSecret(pending.encryptedAccessToken);
+
+    await ctx.runMutation(internal.googleCalendarDb.upsertGoogleAccount, {
+      userId,
+      googleSub: pending.googleSub,
+      email: pending.email,
+      encryptedRefreshToken: pending.encryptedRefreshToken,
+      accessToken,
+      accessTokenExpiresAt: pending.accessTokenExpiresAt,
+      calendars: pending.calendars,
+    });
+
+    const preferredTz =
+      (args.timeZone && isValidTimeZone(args.timeZone) ? args.timeZone : null) ??
+      (pending.timeZone && isValidTimeZone(pending.timeZone)
+        ? pending.timeZone
+        : "UTC");
+
+    let failedAccounts = 0;
+    try {
+      const syncResult = await runSyncRollingWindow(ctx, {
+        userId,
+        timeZone: preferredTz,
+      });
+      failedAccounts = syncResult.failedAccounts;
+    } catch (syncErr) {
+      console.error("Initial Google Calendar sync failed after redeem:", syncErr);
+      failedAccounts = 1;
+    }
+
+    return { ok: true, email: pending.email, failedAccounts };
   },
 });
 
@@ -1045,6 +1154,7 @@ export const toggleCalendarSelection = mutation({
     const now = Date.now();
     await ctx.db.patch(account._id, {
       selectedCalendarIds: nextSelected,
+      selectionVersion: (account.selectionVersion ?? 0) + 1,
       selectionUpdatedAt: now,
       updatedAt: now,
     });
@@ -1073,19 +1183,12 @@ export const syncRollingWindow = action({
     insertedLookbackDays: v.number(),
   }),
   handler: async (ctx, args) => {
-    const userId = await getAuthUserId(ctx);
-    if (userId === null) {
-      throw new ConvexError("Unauthenticated");
-    }
+    const userId = await requireActionUserId(ctx);
     assertValidTimeZone(args.timeZone);
-    // Always derive the current civil date server-side in the user's timezone
-    // so a device with a fast clock cannot freeze active calendar days.
-    const serverReferenceDate = todayInTimeZone(args.timeZone);
 
     return await runSyncRollingWindow(ctx, {
       userId,
       timeZone: args.timeZone,
-      referenceDate: serverReferenceDate,
     });
   },
 });
@@ -1103,10 +1206,7 @@ export const disconnectGoogleAccount = action({
     ok: v.boolean(),
   }),
   handler: async (ctx, args) => {
-    const userId = await getAuthUserId(ctx);
-    if (userId === null) {
-      throw new ConvexError("Unauthenticated");
-    }
+    const userId = await requireActionUserId(ctx);
 
     const account = await ctx.runQuery(
       internal.googleCalendarDb.getOwnedGoogleAccountInternal,

@@ -172,6 +172,8 @@ export default function UpcomingDrawer({
     return () => document.removeEventListener("keydown", handleKey);
   }, [open, onToggle]);
 
+  const wasDraggedRef = useRef(false);
+
   // Clean up any active drag listener on unmount
   useEffect(() => {
     return () => {
@@ -185,6 +187,7 @@ export default function UpcomingDrawer({
       e.preventDefault();
       const startY = e.clientY;
       let moved = false;
+      wasDraggedRef.current = false;
 
       const onMove = (ev) => {
         const delta = ev.clientY - startY;
@@ -200,6 +203,7 @@ export default function UpcomingDrawer({
       const onEnd = (ev) => {
         const delta = ev.clientY - startY;
         if (moved) {
+          wasDraggedRef.current = true;
           if (open && delta > 40) {
             onToggle(false);
             setExpandedIndex(null);
@@ -275,6 +279,10 @@ export default function UpcomingDrawer({
         onPointerDown={handleDragStart}
         onClick={(e) => {
           e.stopPropagation();
+          if (wasDraggedRef.current) {
+            wasDraggedRef.current = false;
+            return;
+          }
           onToggle(!open);
           if (open) setExpandedIndex(null);
         }}
@@ -372,23 +380,29 @@ export default function UpcomingDrawer({
                 return (
                   <div
                     key={day.dateStr}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setExpandedIndex((prev) => (prev === i ? null : i));
-                    }}
                     style={{
                       background: expanded ? cardHoverBg : cardBg,
                       borderRadius: 12,
                       border: `1px solid ${expanded ? activeBorder : cardBorder}`,
                       padding: expanded ? "14px 16px 16px" : "11px 16px",
-                      cursor: expanded ? "default" : "pointer",
                       transition: "all 0.3s cubic-bezier(0.4, 0, 0.2, 1)",
                       boxShadow: expanded ? activeShadow : "none",
                     }}
                   >
                     {/* Header */}
-                    <div
+                    <button
+                      type="button"
+                      aria-expanded={expanded}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setExpandedIndex((prev) => (prev === i ? null : i));
+                      }}
                       style={{
+                        width: "100%",
+                        border: "none",
+                        background: "transparent",
+                        padding: 0,
+                        textAlign: "left",
                         display: "flex",
                         alignItems: "center",
                         justifyContent: "space-between",
@@ -396,9 +410,10 @@ export default function UpcomingDrawer({
                         cursor: "pointer",
                       }}
                     >
-                      <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
-                        <div
+                      <span style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
+                        <span
                           style={{
+                            display: "inline-block",
                             width: 5,
                             height: 5,
                             borderRadius: "50%",
@@ -410,8 +425,8 @@ export default function UpcomingDrawer({
                           {day.label}
                         </span>
                         <span style={{ fontSize: 11, color: faintColor }}>{day.detail}</span>
-                      </div>
-                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      </span>
+                      <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
                         <span style={{ fontSize: 10, color: faintColor, fontStyle: isEmpty ? "italic" : "normal" }}>
                           {isEmpty
                             ? "No blocks yet"
@@ -426,8 +441,9 @@ export default function UpcomingDrawer({
                                 .filter(Boolean)
                                 .join(" · ")}
                         </span>
-                        <div
+                        <span
                           style={{
+                            display: "inline-block",
                             transition: "transform 0.25s ease",
                             transform: expanded ? "rotate(90deg)" : "rotate(0deg)",
                             color: faintColor,
@@ -435,9 +451,9 @@ export default function UpcomingDrawer({
                           }}
                         >
                           ›
-                        </div>
-                      </div>
-                    </div>
+                        </span>
+                      </span>
+                    </button>
 
                     {/* Collapsed mini bar */}
                     {!expanded && !isEmpty && (

@@ -27,6 +27,7 @@ export const convexApi = {
   googleCalendar: {
     listGoogleAccounts: makeFunctionReference("googleCalendar:listGoogleAccounts"),
     createGoogleConnectUrl: makeFunctionReference("googleCalendar:createGoogleConnectUrl"),
+    redeemGoogleCalendarTicket: makeFunctionReference("googleCalendar:redeemGoogleCalendarTicket"),
     toggleCalendarSelection: makeFunctionReference("googleCalendar:toggleCalendarSelection"),
     syncRollingWindow: makeFunctionReference("googleCalendar:syncRollingWindow"),
     disconnectGoogleAccount: makeFunctionReference("googleCalendar:disconnectGoogleAccount"),

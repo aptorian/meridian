@@ -3,10 +3,18 @@ import { useAction, useMutation, useQuery } from "convex/react";
 import { useAuthActions } from "@convex-dev/auth/react";
 import { useOauth, useSignInWithGoogle } from "@convex-dev/auth/methods/google/react";
 import { convexApi } from "../convexApi";
-import { isElectron } from "../constants/storage";
 import {
+  CALENDAR_OAUTH_SECRET_KEY,
+  DEFAULT_HOURS_END,
+  DEFAULT_HOURS_START,
+  isElectron,
+} from "../constants/storage";
+import {
+  clearOfflineDirty,
   clearUserLocalData,
+  isOfflineDirty,
   readAllStoredBlocks,
+  readLastCloudUserId,
   readStoredDarkVariant,
   readStoredHours,
   readStoredMuted,
@@ -14,6 +22,7 @@ import {
   readStoredQuoteCategories,
   readStoredTags,
   readStoredTheme,
+  writeLastCloudUserId,
 } from "../utils/storage";
 
 function formatOAuthError(err) {
@@ -47,15 +56,41 @@ function getLocalTimeZone() {
   }
 }
 
-function readLocalMigrationSnapshot() {
+function getWebRedirectUrl() {
+  return `${window.location.origin}${window.location.pathname}`;
+}
+
+function readCurrentLocalSettings() {
   const hours = readStoredHours();
-  const localBlocks = readAllStoredBlocks(hours.start);
+  return {
+    theme: readStoredTheme(),
+    darkVariant: readStoredDarkVariant(),
+    hoursStart: hours.start,
+    hoursEnd: hours.end,
+    muted: readStoredMuted(),
+    quoteCategories: readStoredQuoteCategories(),
+    tags: readStoredTags(),
+  };
+}
+
+function hasNonDefaultSettings(settings) {
+  if (settings.theme !== "light") return true;
+  if (settings.darkVariant !== "default") return true;
+  if (settings.hoursStart !== DEFAULT_HOURS_START || settings.hoursEnd !== DEFAULT_HOURS_END) return true;
+  if (settings.muted) return true;
+  if (settings.tags.length > 0) return true;
+  if (settings.quoteCategories.length !== 1 || settings.quoteCategories[0] !== "stoic") return true;
+  return false;
+}
+
+function readLocalMigrationSnapshot() {
+  const settings = readCurrentLocalSettings();
+  const localBlocks = readAllStoredBlocks(settings.hoursStart);
   const localNotes = readStoredNotes();
-  const localTags = readStoredTags();
   const hasLocalContent =
     Object.values(localBlocks).some((arr) => arr.length > 0) ||
     Object.values(localNotes).some((html) => html && html.trim().length > 0) ||
-    localTags.length > 0;
+    hasNonDefaultSettings(settings);
 
   if (!hasLocalContent) return null;
 
@@ -73,15 +108,7 @@ function readLocalMigrationSnapshot() {
   }
 
   return {
-    settings: {
-      theme: readStoredTheme(),
-      darkVariant: readStoredDarkVariant(),
-      hoursStart: hours.start,
-      hoursEnd: hours.end,
-      muted: readStoredMuted(),
-      quoteCategories: readStoredQuoteCategories(),
-      tags: localTags,
-    },
+    settings,
     blocksByDate: cleanBlocksByDate,
     notesByColumn: localNotes,
   };
@@ -115,15 +142,21 @@ export default function ConvexMeridianBridge({ renderApp }) {
   const importLocalSnapshotMutation = useMutation(convexApi.planner.importLocalSnapshot);
 
   const createGoogleConnectUrlAction = useAction(convexApi.googleCalendar.createGoogleConnectUrl);
+  const redeemGoogleCalendarTicketAction = useAction(convexApi.googleCalendar.redeemGoogleCalendarTicket);
   const toggleCalendarSelectionMutation = useMutation(convexApi.googleCalendar.toggleCalendarSelection);
   const syncRollingWindowAction = useAction(convexApi.googleCalendar.syncRollingWindow);
   const disconnectGoogleAccountAction = useAction(convexApi.googleCalendar.disconnectGoogleAccount);
 
   const [importResolvedForUser, setImportResolvedForUser] = useState(null);
+  const [importRetryCount, setImportRetryCount] = useState(0);
 
   const [authError, setAuthError] = useState(null);
   const [syncStatus, setSyncStatus] = useState("idle"); // "idle" | "saving" | "error"
   const [calendarSyncStatus, setCalendarSyncStatus] = useState("idle"); // "idle" | "syncing" | "error"
+  const [pendingWebCalendarTicket, setPendingWebCalendarTicket] = useState(() => {
+    if (typeof window === "undefined") return null;
+    return new URL(window.location.href).searchParams.get("calendar_ticket");
+  });
   const [calendarError, setCalendarError] = useState(() => {
     if (typeof window === "undefined") return null;
     const calErr = new URL(window.location.href).searchParams.get("calendar_error");
@@ -132,43 +165,123 @@ export default function ConvexMeridianBridge({ renderApp }) {
   const [openSettingsInitially] = useState(() => {
     if (typeof window === "undefined") return false;
     const params = new URL(window.location.href).searchParams;
-    return params.has("calendar_connected") || params.has("calendar_error");
+    return params.has("calendar_ticket") || params.has("calendar_connected") || params.has("calendar_error");
   });
 
   const importInFlightForUserRef = useRef(null);
+  const ticketRedeemInFlightRef = useRef(null);
   const lastCalendarSyncRef = useRef(0);
   const activeSyncInFlightRef = useRef(false);
   const pendingForceSyncRef = useRef(false);
+  const plannerSettingsRef = useRef(null);
+  useEffect(() => {
+    plannerSettingsRef.current = plannerState?.settings ?? null;
+  }, [plannerState?.settings]);
 
   const userId = viewer?.id || null;
 
-  // Clean web callback query params (?calendar_connected=1 / ?calendar_error=...) once on mount
+  // Clean web callback query params (?calendar_ticket=... / ?calendar_error=...) once on mount
   useEffect(() => {
     if (typeof window === "undefined") return;
     const url = new URL(window.location.href);
-    if (!url.searchParams.has("calendar_connected") && !url.searchParams.has("calendar_error")) return;
+    if (
+      !url.searchParams.has("calendar_ticket") &&
+      !url.searchParams.has("calendar_connected") &&
+      !url.searchParams.has("calendar_error")
+    ) {
+      return;
+    }
+    url.searchParams.delete("calendar_ticket");
     url.searchParams.delete("calendar_connected");
     url.searchParams.delete("calendar_error");
     window.history.replaceState({}, "", url.pathname + url.search + url.hash);
   }, []);
 
-  // Safe one-time import of local offline data when signing into a brand-new cloud account.
-  // Because `canMirrorCloudToLocal` stays false until this resolves, localStorage retains
-  // every edit made before AND during Electron browser sign-in, and we read it fresh right
-  // at import time. Any edit made while the import mutation is in flight queues strictly
-  // after `importLocalSnapshotMutation` on Convex's FIFO mutation queue.
+  // Redeem pending web Google Calendar OAuth ticket once authenticated
+  useEffect(() => {
+    if (!userId || !pendingWebCalendarTicket) return;
+    if (ticketRedeemInFlightRef.current === pendingWebCalendarTicket) return;
+    ticketRedeemInFlightRef.current = pendingWebCalendarTicket;
+
+    let clientSecret = null;
+    try {
+      clientSecret = sessionStorage.getItem(CALENDAR_OAUTH_SECRET_KEY);
+      sessionStorage.removeItem(CALENDAR_OAUTH_SECRET_KEY);
+    } catch {
+      clientSecret = null;
+    }
+
+    const ticket = pendingWebCalendarTicket;
+    if (!clientSecret) {
+      Promise.resolve().then(() => {
+        setPendingWebCalendarTicket(null);
+        setCalendarError("Calendar connection session could not be verified. Please connect again from this browser tab.");
+      });
+      return;
+    }
+
+    Promise.resolve()
+      .then(() => {
+        setCalendarSyncStatus("syncing");
+        setCalendarError(null);
+        return redeemGoogleCalendarTicketAction({
+          ticket,
+          clientSecret,
+          timeZone: getLocalTimeZone(),
+        });
+      })
+      .then((res) => {
+        lastCalendarSyncRef.current = Date.now();
+        if (res?.failedAccounts > 0) {
+          setCalendarSyncStatus("error");
+          setCalendarError("Google account connected, but initial calendar sync encountered an error. Click Sync now to retry.");
+        } else {
+          setCalendarSyncStatus("idle");
+        }
+      })
+      .catch((err) => {
+        setCalendarSyncStatus("error");
+        setCalendarError(err?.message || "Could not finish connecting Google Calendar. Please try again.");
+      })
+      .finally(() => {
+        setPendingWebCalendarTicket(null);
+      });
+  }, [pendingWebCalendarTicket, redeemGoogleCalendarTicketAction, userId]);
+
+  // Safe merge-import of local offline data on sign-in.
+  // - If a different user's cached local data exists with no offline edits, clear it so it cannot bleed across accounts.
+  // - If this is a first sign-in on this device, a brand-new cloud account, or the user made offline edits while signed out,
+  //   merge local blocks/notes/tags/settings into Convex (without overwriting existing cloud data).
   useEffect(() => {
     if (!userId || plannerState === undefined || plannerState === null) return;
     if (importResolvedForUser === userId || importInFlightForUserRef.current === userId) return;
+
+    const lastCloudUserId = readLastCloudUserId();
+    const dirtyOffline = isOfflineDirty();
+    const isDifferentAccountWithoutOfflineEdits =
+      Boolean(lastCloudUserId) && lastCloudUserId !== userId && !dirtyOffline;
+
+    if (isDifferentAccountWithoutOfflineEdits) {
+      clearUserLocalData();
+      writeLastCloudUserId(userId);
+      importInFlightForUserRef.current = userId;
+      Promise.resolve().then(() => {
+        setImportResolvedForUser(userId);
+      });
+      return;
+    }
 
     const isCloudBrandNew =
       plannerState.settings === null &&
       Object.keys(plannerState.blocksByDate || {}).length === 0 &&
       Object.keys(plannerState.notesByColumn || {}).length === 0;
 
-    const freshLocalSnapshot = isCloudBrandNew ? readLocalMigrationSnapshot() : null;
+    const shouldConsiderImport = isCloudBrandNew || dirtyOffline || !lastCloudUserId;
+    const freshLocalSnapshot = shouldConsiderImport ? readLocalMigrationSnapshot() : null;
 
     if (!freshLocalSnapshot) {
+      writeLastCloudUserId(userId);
+      clearOfflineDirty();
       importInFlightForUserRef.current = userId;
       Promise.resolve().then(() => {
         setImportResolvedForUser(userId);
@@ -179,13 +292,24 @@ export default function ConvexMeridianBridge({ renderApp }) {
     importInFlightForUserRef.current = userId;
     importLocalSnapshotMutation(freshLocalSnapshot)
       .then(() => {
+        writeLastCloudUserId(userId);
+        clearOfflineDirty();
+        setSyncStatus("idle");
         setImportResolvedForUser(userId);
       })
       .catch((err) => {
         console.error("Failed to import local snapshot:", err);
+        setSyncStatus("error");
         importInFlightForUserRef.current = null;
+        if (importRetryCount < 2) {
+          setTimeout(() => setImportRetryCount((c) => c + 1), 1500);
+        } else {
+          // Do not permanently deadlock cloud sync after bounded retries
+          writeLastCloudUserId(userId);
+          setImportResolvedForUser(userId);
+        }
       });
-  }, [userId, plannerState, importResolvedForUser, importLocalSnapshotMutation]);
+  }, [userId, plannerState, importResolvedForUser, importRetryCount, importLocalSnapshotMutation]);
 
   const canMirrorCloudToLocal = Boolean(userId && plannerState && importResolvedForUser === userId);
 
@@ -202,17 +326,41 @@ export default function ConvexMeridianBridge({ renderApp }) {
       activeSyncInFlightRef.current = true;
       setCalendarSyncStatus("syncing");
       setCalendarError(null);
+      let attempts = 0;
       try {
-        do {
+        while (attempts < 4) {
+          attempts += 1;
           pendingForceSyncRef.current = false;
           lastCalendarSyncRef.current = Date.now();
-          await syncRollingWindowAction({
-            timeZone: getLocalTimeZone(),
-          });
-        } while (pendingForceSyncRef.current);
-        setCalendarSyncStatus("idle");
+          let result;
+          try {
+            result = await syncRollingWindowAction({
+              timeZone: getLocalTimeZone(),
+            });
+          } catch (err) {
+            if (pendingForceSyncRef.current && attempts < 4) {
+              continue;
+            }
+            throw err;
+          }
+
+          if (result?.failedAccounts > 0) {
+            setCalendarSyncStatus("error");
+            setCalendarError(
+              result.failedAccounts === 1
+                ? "1 Google account failed to sync. Check account details below or retry."
+                : `${result.failedAccounts} Google accounts failed to sync. Check details below or retry.`
+            );
+          } else if (result?.reconnectRequiredAccounts > 0) {
+            setCalendarSyncStatus("error");
+            setCalendarError("One or more Google accounts need to be reconnected.");
+          } else {
+            setCalendarSyncStatus("idle");
+          }
+
+          if (!pendingForceSyncRef.current) break;
+        }
       } catch (err) {
-        pendingForceSyncRef.current = false;
         setCalendarSyncStatus("error");
         setCalendarError(err?.message || "Calendar sync failed. Please try again.");
       } finally {
@@ -284,7 +432,7 @@ export default function ConvexMeridianBridge({ renderApp }) {
         return;
       }
 
-      const result = await webGoogleSignIn({ redirectTo: window.location.origin });
+      const result = await webGoogleSignIn({ redirectTo: getWebRedirectUrl() });
       if (result?.status === "error") {
         setAuthError(formatOAuthError(result.userError));
       }
@@ -297,7 +445,10 @@ export default function ConvexMeridianBridge({ renderApp }) {
     setAuthError(null);
     setCalendarError(null);
     setImportResolvedForUser(null);
+    setImportRetryCount(0);
     importInFlightForUserRef.current = null;
+    lastCalendarSyncRef.current = 0;
+    pendingForceSyncRef.current = false;
     try {
       await authActions.signOut();
     } finally {
@@ -315,7 +466,7 @@ export default function ConvexMeridianBridge({ renderApp }) {
         if (isElectron && window.electronAPI?.prepareLoopbackAuth) {
           const { sessionId, redirectUri } = await window.electronAPI.prepareLoopbackAuth();
           try {
-            const { url } = await createGoogleConnectUrlAction({
+            const { url, clientSecret } = await createGoogleConnectUrlAction({
               returnUrl: redirectUri,
               loginHint: loginHint || undefined,
               timeZone,
@@ -329,7 +480,24 @@ export default function ConvexMeridianBridge({ renderApp }) {
               }
               return;
             }
+            const ticket = cb.params?.calendar_ticket;
+            if (!ticket) {
+              setCalendarError("No calendar verification ticket returned. Please try again.");
+              return;
+            }
+            setCalendarSyncStatus("syncing");
+            const res = await redeemGoogleCalendarTicketAction({
+              ticket,
+              clientSecret,
+              timeZone,
+            });
             lastCalendarSyncRef.current = Date.now();
+            if (res?.failedAccounts > 0) {
+              setCalendarSyncStatus("error");
+              setCalendarError("Google account connected, but initial sync encountered an error. Click Sync now to retry.");
+            } else {
+              setCalendarSyncStatus("idle");
+            }
           } catch (innerErr) {
             await window.electronAPI.cancelLoopbackAuth?.(sessionId);
             throw innerErr;
@@ -337,17 +505,23 @@ export default function ConvexMeridianBridge({ renderApp }) {
           return;
         }
 
-        const { url } = await createGoogleConnectUrlAction({
-          returnUrl: window.location.origin,
+        const { url, clientSecret } = await createGoogleConnectUrlAction({
+          returnUrl: getWebRedirectUrl(),
           loginHint: loginHint || undefined,
           timeZone,
         });
+        try {
+          sessionStorage.setItem(CALENDAR_OAUTH_SECRET_KEY, clientSecret);
+        } catch {
+          // If sessionStorage is blocked, redemption will cleanly ask user to retry
+        }
         window.location.href = url;
       } catch (err) {
+        setCalendarSyncStatus("error");
         setCalendarError(err?.message || "Could not start Google Calendar connection.");
       }
     },
-    [createGoogleConnectUrlAction]
+    [createGoogleConnectUrlAction, redeemGoogleCalendarTicketAction]
   );
 
   const handleToggleCalendarSelection = useCallback(
@@ -380,7 +554,7 @@ export default function ConvexMeridianBridge({ renderApp }) {
   // Atomic per-block mutations so concurrent edits to different blocks on the same day never clobber each other
   const persistBlockChange = useCallback(
     async (dateStr, blocks, change) => {
-      if (!userId) return;
+      if (!userId) return true;
       setSyncStatus("saving");
       try {
         if (change?.type === "upsert" && change.block) {
@@ -417,9 +591,11 @@ export default function ConvexMeridianBridge({ renderApp }) {
           });
         }
         setSyncStatus("idle");
+        return true;
       } catch (err) {
         console.error("Failed to sync block change:", err);
         setSyncStatus("error");
+        return false;
       }
     },
     [deleteBlockMutation, upsertBlockMutation, upsertDayBlocksMutation, userId]
@@ -445,7 +621,10 @@ export default function ConvexMeridianBridge({ renderApp }) {
       if (!userId) return;
       setSyncStatus("saving");
       try {
-        await upsertSettingsMutation(patch);
+        // If cloud has no settings row yet, seed with current local settings so
+        // toggling a single field (like mute) never resets local theme/hours/quotes.
+        const fullPatch = plannerSettingsRef.current ? patch : { ...readCurrentLocalSettings(), ...patch };
+        await upsertSettingsMutation(fullPatch);
         setSyncStatus("idle");
       } catch (err) {
         console.error("Failed to sync settings:", err);
@@ -470,28 +649,54 @@ export default function ConvexMeridianBridge({ renderApp }) {
     [deleteTagEverywhereMutation, userId]
   );
 
+  const onRefreshCalendars = useCallback(() => runCalendarSync({ force: true }), [runCalendarSync]);
   const effectiveAuthError = authError || formatOAuthError(flowError);
 
-  return renderApp({
-    backendConfigured: true,
-    user: viewer ?? null,
-    canMirrorCloudToLocal,
-    cloudState: plannerState ?? null,
-    googleAccounts: googleAccounts ?? [],
-    authError: effectiveAuthError,
-    syncStatus,
-    calendarSyncStatus,
-    calendarError,
-    openSettingsInitially,
-    onSignIn: handleSignIn,
-    onSignOut: handleSignOut,
-    onConnectGoogleAccount: handleConnectGoogleAccount,
-    onToggleCalendarSelection: handleToggleCalendarSelection,
-    onRefreshCalendars: () => runCalendarSync({ force: true }),
-    onDisconnectGoogleAccount: handleDisconnectGoogleAccount,
-    persistBlockChange,
-    persistNoteColumn,
-    persistSettings,
-    persistDeleteTag,
-  });
+  const cloudProps = useMemo(
+    () => ({
+      backendConfigured: true,
+      user: viewer ?? null,
+      canMirrorCloudToLocal,
+      cloudState: plannerState ?? null,
+      googleAccounts: googleAccounts ?? [],
+      authError: effectiveAuthError,
+      syncStatus,
+      calendarSyncStatus,
+      calendarError,
+      openSettingsInitially,
+      onSignIn: handleSignIn,
+      onSignOut: handleSignOut,
+      onConnectGoogleAccount: handleConnectGoogleAccount,
+      onToggleCalendarSelection: handleToggleCalendarSelection,
+      onRefreshCalendars,
+      onDisconnectGoogleAccount: handleDisconnectGoogleAccount,
+      persistBlockChange,
+      persistNoteColumn,
+      persistSettings,
+      persistDeleteTag,
+    }),
+    [
+      viewer,
+      canMirrorCloudToLocal,
+      plannerState,
+      googleAccounts,
+      effectiveAuthError,
+      syncStatus,
+      calendarSyncStatus,
+      calendarError,
+      openSettingsInitially,
+      handleSignIn,
+      handleSignOut,
+      handleConnectGoogleAccount,
+      handleToggleCalendarSelection,
+      onRefreshCalendars,
+      handleDisconnectGoogleAccount,
+      persistBlockChange,
+      persistNoteColumn,
+      persistSettings,
+      persistDeleteTag,
+    ]
+  );
+
+  return renderApp(cloudProps);
 }

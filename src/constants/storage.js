@@ -12,6 +12,9 @@ export const DARK_VARIANT_KEY = "timeblock-dark-variant";
 export const HOURS_KEY = "timeblock-hours";
 export const QUOTE_CATEGORIES_KEY = "timeblock-quote-categories";
 export const FROZEN_CALENDAR_KEY = "timeblock-frozen-calendar-events";
+export const OFFLINE_DIRTY_KEY = "timeblock-offline-dirty";
+export const LAST_CLOUD_USER_KEY = "timeblock-last-cloud-user";
+export const CALENDAR_OAUTH_SECRET_KEY = "meridian-calendar-oauth-secret";
 
 export const isElectron = typeof window !== "undefined" && !!window.electronAPI;
 export const isMacElectron = isElectron && window.electronAPI.platform === "darwin";

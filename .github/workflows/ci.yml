@@ -24,6 +24,9 @@ jobs:
       - name: Lint
         run: npm run lint
 
+      - name: Typecheck Convex
+        run: npm run typecheck:convex
+
       - name: Test
         run: npm test
 

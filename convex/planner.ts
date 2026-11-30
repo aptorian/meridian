@@ -537,6 +537,16 @@ export const importLocalSnapshot = mutation({
           updatedAt: now,
         });
         importedSettings = true;
+      } else if (args.settings.tags && args.settings.tags.length > 0) {
+        const existingTagIds = new Set(existingSettings.tags.map((t) => t.id));
+        const newTags = args.settings.tags.filter((t) => !existingTagIds.has(t.id));
+        if (newTags.length > 0) {
+          await ctx.db.patch(existingSettings._id, {
+            tags: [...existingSettings.tags, ...newTags],
+            updatedAt: now,
+          });
+          importedSettings = true;
+        }
       }
     }
 
@@ -560,6 +570,17 @@ export const importLocalSnapshot = mutation({
             updatedAt: now,
           });
           importedDatesCount += 1;
+        } else {
+          // Merge offline/other-device blocks by ID without overwriting cloud blocks
+          const existingIds = new Set(existingDay.blocks.map((b) => b.id));
+          const additions = cleaned.filter((b) => !existingIds.has(b.id));
+          if (additions.length > 0) {
+            await ctx.db.patch(existingDay._id, {
+              blocks: [...existingDay.blocks, ...additions],
+              updatedAt: now,
+            });
+            importedDatesCount += 1;
+          }
         }
       }
     }
@@ -580,6 +601,12 @@ export const importLocalSnapshot = mutation({
           await ctx.db.insert("userNotes", {
             userId,
             columnKey,
+            html,
+            updatedAt: now,
+          });
+          importedNotesCount += 1;
+        } else if (!existingNote.html.trim()) {
+          await ctx.db.patch(existingNote._id, {
             html,
             updatedAt: now,
           });

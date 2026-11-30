@@ -29,9 +29,10 @@ http.route({
     if (result.returnUrl) {
       const target = new URL(result.returnUrl);
       target.searchParams.delete("calendar_connected");
+      target.searchParams.delete("calendar_ticket");
       target.searchParams.delete("calendar_error");
-      if (result.ok) {
-        target.searchParams.set("calendar_connected", "1");
+      if (result.ok && result.ticket) {
+        target.searchParams.set("calendar_ticket", result.ticket);
       } else {
         target.searchParams.set(
           "calendar_error",

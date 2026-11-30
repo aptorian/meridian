@@ -276,26 +276,33 @@ export default function NotepadColumn({
     editorRef.current?.focus();
   }
 
-  // Event-delegated checkbox handler (zero listener leaks across reloads)
-  function handleChange(e) {
-    const target = e.target;
-    if (!(target instanceof HTMLInputElement) || target.type !== "checkbox") return;
-    const line = target.parentElement;
-    if (target.checked) {
-      target.setAttribute("checked", "");
-      if (line) {
-        line.style.textDecoration = "line-through";
-        line.style.opacity = "0.5";
+  // Native delegated checkbox listener — React 19's onChange does not fire for
+  // imperatively inserted <input type="checkbox"> nodes inside contentEditable.
+  useEffect(() => {
+    const el = editorRef.current;
+    if (!el) return undefined;
+    const onNativeChange = (e) => {
+      const target = e.target;
+      if (!(target instanceof HTMLInputElement) || target.type !== "checkbox") return;
+      const line = target.parentElement;
+      if (target.checked) {
+        target.setAttribute("checked", "");
+        if (line) {
+          line.style.textDecoration = "line-through";
+          line.style.opacity = "0.5";
+        }
+      } else {
+        target.removeAttribute("checked");
+        if (line) {
+          line.style.textDecoration = "none";
+          line.style.opacity = "1";
+        }
       }
-    } else {
-      target.removeAttribute("checked");
-      if (line) {
-        line.style.textDecoration = "none";
-        line.style.opacity = "1";
-      }
-    }
-    scheduleSave();
-  }
+      scheduleSave();
+    };
+    el.addEventListener("change", onNativeChange);
+    return () => el.removeEventListener("change", onNativeChange);
+  }, [scheduleSave]);
 
   // Sanitize pasted HTML so clipboard payloads can never inject scripts/styles
   function handlePaste(e) {
@@ -507,7 +514,6 @@ export default function NotepadColumn({
         className="meridian-notepad"
         contentEditable
         suppressContentEditableWarning
-        onChange={handleChange}
         onPaste={handlePaste}
         onInput={() => {
           scheduleSave();
