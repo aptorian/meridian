@@ -597,6 +597,7 @@ async function runSyncRollingWindow(
   updatedActiveDays: number;
   insertedLookbackDays: number;
 }> {
+  const syncStartedAt = Date.now();
   const activeStart = getMondayOfWeek(args.referenceDate);
   const activeEnd = addDays(activeStart, 20); // This week (7d) + next 2 weeks (14d)
   const lookbackStart = addDays(activeStart, -14);
@@ -667,6 +668,7 @@ async function runSyncRollingWindow(
     internal.googleCalendarDb.commitCalendarSync,
     {
       userId: args.userId,
+      syncStartedAt,
       activeStart,
       activeEnd,
       syncedAccountIds,

@@ -118,8 +118,13 @@ function MeridianApp({ cloud }) {
 
   const blocksByDate = useMemo(() => {
     const base = isCloudActive && cloud.cloudState.blocksByDate ? cloud.cloudState.blocksByDate : localBlocksByDate;
-    if (Object.keys(draftBlocksByDate).length === 0) return base;
-    return { ...base, ...draftBlocksByDate };
+    const draftKeys = Object.keys(draftBlocksByDate);
+    if (draftKeys.length === 0) return base;
+    const merged = { ...base };
+    for (const dateStr of draftKeys) {
+      merged[dateStr] = draftBlocksByDate[dateStr].blocks;
+    }
+    return merged;
   }, [cloud.cloudState, draftBlocksByDate, isCloudActive, localBlocksByDate]);
 
   const notesByColumn = useMemo(() => {
@@ -237,8 +242,9 @@ function MeridianApp({ cloud }) {
     try { localStorage.setItem(QUOTE_CATEGORIES_KEY, JSON.stringify(quoteCategories)); } catch { /* ignore */ }
   }, [quoteCategories]);
 
-  // Unified date-scoped block update (drafts stay instant during drag; commit writes to localStorage + Convex)
+  // Unified date-scoped block update (versioned drafts survive import handoffs & never get cleared by stale saves)
   const blocksByDateRef = useRef(blocksByDate);
+  const draftVersionRef = useRef(0);
   useEffect(() => {
     blocksByDateRef.current = blocksByDate;
   }, [blocksByDate]);
@@ -247,11 +253,11 @@ function MeridianApp({ cloud }) {
     (dateStr, updaterOrBlocks, shouldPersist = false, change = null) => {
       const current = blocksByDateRef.current[dateStr] || [];
       const nextDay = typeof updaterOrBlocks === "function" ? updaterOrBlocks(current) : updaterOrBlocks;
+      const version = ++draftVersionRef.current;
 
       if (!shouldPersist) {
-        if (isCloudActive) {
-          setDraftBlocksByDate((prev) => ({ ...prev, [dateStr]: nextDay }));
-        } else {
+        setDraftBlocksByDate((prev) => ({ ...prev, [dateStr]: { version, blocks: nextDay } }));
+        if (!isCloudActive) {
           setLocalBlocksByDate((prev) => ({ ...prev, [dateStr]: nextDay }));
         }
         return;
@@ -261,19 +267,22 @@ function MeridianApp({ cloud }) {
       writeAllStoredBlocks(nextAll);
       setLocalBlocksByDate(nextAll);
 
-      // Persist whenever signed in (even during brief initial import, Convex's FIFO
-      // mutation queue executes this strictly after `importLocalSnapshot`).
       if (cloud.user) {
-        if (isCloudActive) {
-          setDraftBlocksByDate((prev) => ({ ...prev, [dateStr]: nextDay }));
-        }
+        setDraftBlocksByDate((prev) => ({ ...prev, [dateStr]: { version, blocks: nextDay } }));
         Promise.resolve(cloud.persistBlockChange(dateStr, nextDay, change)).finally(() => {
           setDraftBlocksByDate((prev) => {
-            if (!(dateStr in prev)) return prev;
+            if (!prev[dateStr] || prev[dateStr].version !== version) return prev;
             const copy = { ...prev };
             delete copy[dateStr];
             return copy;
           });
+        });
+      } else {
+        setDraftBlocksByDate((prev) => {
+          if (!prev[dateStr] || prev[dateStr].version !== version) return prev;
+          const copy = { ...prev };
+          delete copy[dateStr];
+          return copy;
         });
       }
     },

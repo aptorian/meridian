@@ -361,6 +361,7 @@ export const freezePastCalendarDays = internalMutation({
 export const commitCalendarSync = internalMutation({
   args: {
     userId: v.id("users"),
+    syncStartedAt: v.number(),
     activeStart: v.string(),
     activeEnd: v.string(),
     syncedAccountIds: v.array(v.id("googleAccounts")),
@@ -375,20 +376,33 @@ export const commitCalendarSync = internalMutation({
   }),
   handler: async (ctx, args) => {
     const now = Date.now();
-    const syncedAccountSet = new Set<string>(args.syncedAccountIds);
 
-    // Re-check currently owned accounts and their selected calendars inside
-    // this transaction so an in-flight sync can never restore events for an
-    // account that was removed or a calendar that was deselected mid-sync,
-    // AND never erases events belonging to another account connected mid-sync.
+    // Re-check currently owned accounts, their selected calendars, and staleness
+    // inside this transaction so an older in-flight sync can never:
+    //  - restore events for a removed account or deselected calendar
+    //  - erase events for an account connected mid-sync
+    //  - overwrite newer events from a later sync or calendar-selection change
     const liveAccounts = await ctx.db
       .query("googleAccounts")
       .withIndex("by_user", (q) => q.eq("userId", args.userId))
       .collect();
     const liveSelectedByAccount = new Map<string, Set<string>>();
+    const staleAccounts = new Set<string>();
     for (const acc of liveAccounts) {
       liveSelectedByAccount.set(acc._id, new Set(acc.selectedCalendarIds));
+      if (
+        (acc.lastSyncedAt ?? 0) > args.syncStartedAt ||
+        (acc.updatedAt ?? 0) > args.syncStartedAt
+      ) {
+        staleAccounts.add(acc._id);
+      }
     }
+
+    const effectiveSyncedAccountSet = new Set<string>(
+      args.syncedAccountIds.filter(
+        (id) => liveSelectedByAccount.has(id) && !staleAccounts.has(id),
+      ),
+    );
 
     const isEventStillAllowed = (ev: { accountId: string; calendarId: string }) => {
       const allowedCals = liveSelectedByAccount.get(ev.accountId);
@@ -412,13 +426,14 @@ export const commitCalendarSync = internalMutation({
         continue;
       }
 
-      const freshEvents = (args.activeEventsByDate[date] ?? []).filter(isEventStillAllowed);
-      // Keep existing events for ANY live allowed account that was NOT part of
-      // this run's syncedAccountIds (covers both failed/reconnect accounts AND
-      // newly connected accounts whose sync finished while this run was in flight).
+      const freshEvents = (args.activeEventsByDate[date] ?? []).filter(
+        (ev) => effectiveSyncedAccountSet.has(ev.accountId) && isEventStillAllowed(ev),
+      );
+      // Keep existing events for ANY live allowed account that is NOT being
+      // replaced by a non-stale result from this run.
       const keptEvents = existing
         ? existing.events.filter(
-            (ev) => !syncedAccountSet.has(ev.accountId) && isEventStillAllowed(ev),
+            (ev) => !effectiveSyncedAccountSet.has(ev.accountId) && isEventStillAllowed(ev),
           )
         : [];
 
@@ -484,6 +499,7 @@ export const commitCalendarSync = internalMutation({
 
     const lookbackDoneSet = new Set<string>(args.lookbackCompletedAccountIds);
     for (const accountId of args.syncedAccountIds) {
+      if (!effectiveSyncedAccountSet.has(accountId)) continue;
       const account = await ctx.db.get(accountId);
       if (!account || account.userId !== args.userId) continue;
       await ctx.db.patch(accountId, {
