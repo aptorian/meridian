@@ -138,6 +138,7 @@ export default function ConvexMeridianBridge({ renderApp }) {
   const importInFlightForUserRef = useRef(null);
   const lastCalendarSyncRef = useRef(0);
   const activeSyncInFlightRef = useRef(false);
+  const pendingForceSyncRef = useRef(false);
 
   const userId = viewer?.id || null;
 
@@ -190,19 +191,28 @@ export default function ConvexMeridianBridge({ renderApp }) {
 
   const runCalendarSync = useCallback(
     async ({ force = false } = {}) => {
-      if (!userId || activeSyncInFlightRef.current) return;
+      if (!userId) return;
+      if (activeSyncInFlightRef.current) {
+        if (force) pendingForceSyncRef.current = true;
+        return;
+      }
       const now = Date.now();
       if (!force && now - lastCalendarSyncRef.current < 2 * 60 * 1000) return;
+
       activeSyncInFlightRef.current = true;
-      lastCalendarSyncRef.current = now;
       setCalendarSyncStatus("syncing");
       setCalendarError(null);
       try {
-        await syncRollingWindowAction({
-          timeZone: getLocalTimeZone(),
-        });
+        do {
+          pendingForceSyncRef.current = false;
+          lastCalendarSyncRef.current = Date.now();
+          await syncRollingWindowAction({
+            timeZone: getLocalTimeZone(),
+          });
+        } while (pendingForceSyncRef.current);
         setCalendarSyncStatus("idle");
       } catch (err) {
+        pendingForceSyncRef.current = false;
         setCalendarSyncStatus("error");
         setCalendarError(err?.message || "Calendar sync failed. Please try again.");
       } finally {

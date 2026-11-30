@@ -1042,9 +1042,11 @@ export const toggleCalendarSelection = mutation({
       nextSelected = [...account.selectedCalendarIds, args.calendarId];
     }
 
+    const now = Date.now();
     await ctx.db.patch(account._id, {
       selectedCalendarIds: nextSelected,
-      updatedAt: Date.now(),
+      selectionUpdatedAt: now,
+      updatedAt: now,
     });
 
     return { selectedCalendarIds: nextSelected };

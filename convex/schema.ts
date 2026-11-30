@@ -67,6 +67,7 @@ export default defineSchema({
     status: vGoogleAccountStatus,
     initialLookbackDone: v.boolean(),
     lastSyncedAt: v.optional(v.number()),
+    selectionUpdatedAt: v.optional(v.number()),
     lastError: v.optional(v.string()),
     updatedAt: v.number(),
   })

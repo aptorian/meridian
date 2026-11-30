@@ -157,6 +157,7 @@ export const upsertGoogleAccount = internalMutation({
         calendars: args.calendars,
         selectedCalendarIds,
         status: "connected",
+        selectionUpdatedAt: now,
         lastError: undefined,
         updatedAt: now,
       });
@@ -176,6 +177,7 @@ export const upsertGoogleAccount = internalMutation({
       status: "connected",
       initialLookbackDone: false,
       lastSyncedAt: undefined,
+      selectionUpdatedAt: now,
       lastError: undefined,
       updatedAt: now,
     });
@@ -392,7 +394,7 @@ export const commitCalendarSync = internalMutation({
       liveSelectedByAccount.set(acc._id, new Set(acc.selectedCalendarIds));
       if (
         (acc.lastSyncedAt ?? 0) > args.syncStartedAt ||
-        (acc.updatedAt ?? 0) > args.syncStartedAt
+        (acc.selectionUpdatedAt ?? 0) > args.syncStartedAt
       ) {
         staleAccounts.add(acc._id);
       }
@@ -469,7 +471,9 @@ export const commitCalendarSync = internalMutation({
     let insertedLookbackDays = 0;
     for (const [date, rawEvents] of Object.entries(args.lookbackEventsByDate)) {
       if (date >= args.activeStart) continue;
-      const events = rawEvents.filter(isEventStillAllowed);
+      const events = rawEvents.filter(
+        (ev) => effectiveSyncedAccountSet.has(ev.accountId) && isEventStillAllowed(ev),
+      );
       if (events.length === 0) continue;
 
       const existing = existingByDate.get(date);
