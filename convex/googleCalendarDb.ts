@@ -377,6 +377,23 @@ export const commitCalendarSync = internalMutation({
     const now = Date.now();
     const preservedSet = new Set<string>(args.preservedAccountIds);
 
+    // Re-check currently owned accounts and their selected calendars inside
+    // this transaction so an in-flight sync can never restore events for an
+    // account that was removed or a calendar that was deselected mid-sync.
+    const liveAccounts = await ctx.db
+      .query("googleAccounts")
+      .withIndex("by_user", (q) => q.eq("userId", args.userId))
+      .collect();
+    const liveSelectedByAccount = new Map<string, Set<string>>();
+    for (const acc of liveAccounts) {
+      liveSelectedByAccount.set(acc._id, new Set(acc.selectedCalendarIds));
+    }
+
+    const isEventStillAllowed = (ev: { accountId: string; calendarId: string }) => {
+      const allowedCals = liveSelectedByAccount.get(ev.accountId);
+      return !!allowedCals && allowedCals.has(ev.calendarId);
+    };
+
     const existingDocs = await ctx.db
       .query("calendarDays")
       .withIndex("by_user", (q) => q.eq("userId", args.userId))
@@ -394,12 +411,18 @@ export const commitCalendarSync = internalMutation({
         continue;
       }
 
-      const freshEvents = args.activeEventsByDate[date] ?? [];
+      const freshEvents = (args.activeEventsByDate[date] ?? []).filter(isEventStillAllowed);
       const keptEvents = existing
-        ? existing.events.filter((ev) => preservedSet.has(ev.accountId))
+        ? existing.events.filter(
+            (ev) => preservedSet.has(ev.accountId) && isEventStillAllowed(ev),
+          )
         : [];
 
-      const merged = [...freshEvents, ...keptEvents].sort(compareEvents);
+      const byKey = new Map<string, (typeof freshEvents)[number]>();
+      for (const ev of [...keptEvents, ...freshEvents]) {
+        byKey.set(ev.key, ev);
+      }
+      const merged = Array.from(byKey.values()).sort(compareEvents);
 
       if (existing) {
         await ctx.db.patch(existing._id, {
@@ -420,22 +443,39 @@ export const commitCalendarSync = internalMutation({
       }
     }
 
+    // Commit one-time initial 2-week lookback for newly connected accounts.
+    // If another account already froze a date, merge the new account's events
+    // into that frozen day (deduplicated by key) while preserving all existing
+    // events intact.
     let insertedLookbackDays = 0;
-    for (const [date, events] of Object.entries(args.lookbackEventsByDate)) {
+    for (const [date, rawEvents] of Object.entries(args.lookbackEventsByDate)) {
       if (date >= args.activeStart) continue;
+      const events = rawEvents.filter(isEventStillAllowed);
       if (events.length === 0) continue;
-      // Never touch any existing (frozen or already-recorded) past date.
-      if (existingByDate.has(date)) continue;
 
-      const sorted = [...events].sort(compareEvents);
-      await ctx.db.insert("calendarDays", {
-        userId: args.userId,
-        date,
-        frozen: true,
-        events: sorted,
-        syncedAt: now,
-      });
-      insertedLookbackDays += 1;
+      const existing = existingByDate.get(date);
+      if (existing) {
+        const existingKeys = new Set(existing.events.map((ev) => ev.key));
+        const additions = events.filter((ev) => !existingKeys.has(ev.key));
+        if (additions.length === 0) continue;
+        const mergedFrozen = [...existing.events, ...additions].sort(compareEvents);
+        await ctx.db.patch(existing._id, {
+          frozen: true,
+          events: mergedFrozen,
+          syncedAt: now,
+        });
+        insertedLookbackDays += 1;
+      } else {
+        const sorted = [...events].sort(compareEvents);
+        await ctx.db.insert("calendarDays", {
+          userId: args.userId,
+          date,
+          frozen: true,
+          events: sorted,
+          syncedAt: now,
+        });
+        insertedLookbackDays += 1;
+      }
     }
 
     const lookbackDoneSet = new Set<string>(args.lookbackCompletedAccountIds);

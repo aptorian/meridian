@@ -17,6 +17,8 @@ export const convexApi = {
     getViewer: makeFunctionReference("planner:getViewer"),
     getPlannerState: makeFunctionReference("planner:getPlannerState"),
     upsertDayBlocks: makeFunctionReference("planner:upsertDayBlocks"),
+    upsertBlock: makeFunctionReference("planner:upsertBlock"),
+    deleteBlock: makeFunctionReference("planner:deleteBlock"),
     upsertNoteColumn: makeFunctionReference("planner:upsertNoteColumn"),
     upsertSettings: makeFunctionReference("planner:upsertSettings"),
     deleteTagEverywhere: makeFunctionReference("planner:deleteTagEverywhere"),

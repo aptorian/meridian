@@ -965,12 +965,13 @@ export const completeGoogleConnect = internalAction({
       });
 
       // 6. Trigger initial sync (past 2 weeks lookback + active window).
+      // Derive today's date server-side in the user's timezone so a skewed
+      // client clock can never freeze active calendar days.
       const syncTimeZone =
         consumed.timeZone && isValidTimeZone(consumed.timeZone)
           ? consumed.timeZone
           : "UTC";
-      const syncReferenceDate =
-        consumed.referenceDate || todayInTimeZone(syncTimeZone);
+      const syncReferenceDate = todayInTimeZone(syncTimeZone);
 
       try {
         await runSyncRollingWindow(ctx, {
@@ -1055,7 +1056,7 @@ export const toggleCalendarSelection = mutation({
 export const syncRollingWindow = action({
   args: {
     timeZone: v.string(),
-    referenceDate: v.string(),
+    referenceDate: v.optional(v.string()),
   },
   returns: v.object({
     activeStart: v.string(),
@@ -1072,12 +1073,14 @@ export const syncRollingWindow = action({
       throw new ConvexError("Unauthenticated");
     }
     assertValidTimeZone(args.timeZone);
-    assertValidDateKey(args.referenceDate);
+    // Always derive the current civil date server-side in the user's timezone
+    // so a device with a fast clock cannot freeze active calendar days.
+    const serverReferenceDate = todayInTimeZone(args.timeZone);
 
     return await runSyncRollingWindow(ctx, {
       userId,
       timeZone: args.timeZone,
-      referenceDate: args.referenceDate,
+      referenceDate: serverReferenceDate,
     });
   },
 });

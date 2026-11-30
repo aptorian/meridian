@@ -24,6 +24,8 @@ export default function NotepadColumn({
   const editorRef = useRef(null);
   const saveTimerRef = useRef(null);
   const checkboxModeRef = useRef(false);
+  const isDirtyRef = useRef(false);
+  const deferredRemoteHtmlRef = useRef(null);
   const [slashMenu, setSlashMenu] = useState(null);
   const slashRangeRef = useRef(null);
   const latestOnSaveRef = useRef(onSaveColumn);
@@ -36,16 +38,19 @@ export default function NotepadColumn({
       clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
     }
-    if (!editorRef.current) return;
+    if (!isDirtyRef.current || !editorRef.current) return;
+    isDirtyRef.current = false;
     const cleanHtml = sanitizeNoteHtml(editorRef.current.innerHTML);
     latestOnSaveRef.current?.(columnKey, cleanHtml);
   }, [columnKey]);
 
   const scheduleSave = useCallback(() => {
+    isDirtyRef.current = true;
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     saveTimerRef.current = setTimeout(() => {
       saveTimerRef.current = null;
-      if (!editorRef.current) return;
+      if (!isDirtyRef.current || !editorRef.current) return;
+      isDirtyRef.current = false;
       const cleanHtml = sanitizeNoteHtml(editorRef.current.innerHTML);
       latestOnSaveRef.current?.(columnKey, cleanHtml);
     }, 500);
@@ -81,36 +86,47 @@ export default function NotepadColumn({
     });
   }, []);
 
-  // Load sanitized content when column changes or remote cloud update arrives (skip if user is actively typing here)
+  const applyHtmlToEditor = useCallback(
+    (rawHtml) => {
+      const el = editorRef.current;
+      if (!el) return;
+      const clean = sanitizeNoteHtml(rawHtml || "");
+      if (el.innerHTML !== clean) {
+        el.innerHTML = clean;
+      }
+      el.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
+        cb.style.cursor = "pointer";
+        const line = cb.parentElement;
+        if (line) {
+          line.style.listStyleType = "none";
+          if (cb.hasAttribute("checked")) {
+            cb.checked = true;
+            line.style.textDecoration = "line-through";
+            line.style.opacity = "0.5";
+          } else {
+            cb.checked = false;
+            line.style.textDecoration = "none";
+            line.style.opacity = "1";
+          }
+        }
+      });
+      styleNestedLists();
+    },
+    [styleNestedLists]
+  );
+
+  // Load sanitized content when column changes or remote cloud update arrives
   useEffect(() => {
     const el = editorRef.current;
     if (!el) return;
     if (document.activeElement === el && notesVersion > 0) {
-      // Avoid clobbering active typing cursor during local echoes
+      // Defer remote DOM update while user has focus; apply on blur if clean
+      deferredRemoteHtmlRef.current = initialHtml || "";
       return;
     }
-    const clean = sanitizeNoteHtml(initialHtml || "");
-    if (el.innerHTML !== clean) {
-      el.innerHTML = clean;
-    }
-    el.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
-      cb.style.cursor = "pointer";
-      const line = cb.parentElement;
-      if (line) {
-        line.style.listStyleType = "none";
-        if (cb.hasAttribute("checked")) {
-          cb.checked = true;
-          line.style.textDecoration = "line-through";
-          line.style.opacity = "0.5";
-        } else {
-          cb.checked = false;
-          line.style.textDecoration = "none";
-          line.style.opacity = "1";
-        }
-      }
-    });
-    styleNestedLists();
-  }, [initialHtml, notesVersion, columnKey, styleNestedLists]);
+    deferredRemoteHtmlRef.current = null;
+    applyHtmlToEditor(initialHtml || "");
+  }, [initialHtml, notesVersion, columnKey, applyHtmlToEditor]);
 
   const addCheckboxToLi = useCallback((li) => {
     if (li.querySelector('input[type="checkbox"]')) return;
@@ -529,7 +545,16 @@ export default function NotepadColumn({
         }}
         onKeyDown={handleKeyDown}
         onMouseUp={syncCheckboxMode}
-        onBlur={flushSave}
+        onBlur={() => {
+          if (isDirtyRef.current) {
+            flushSave();
+            deferredRemoteHtmlRef.current = null;
+          } else if (deferredRemoteHtmlRef.current !== null) {
+            const pending = deferredRemoteHtmlRef.current;
+            deferredRemoteHtmlRef.current = null;
+            applyHtmlToEditor(pending);
+          }
+        }}
         data-placeholder=""
         style={{
           flex: 1,

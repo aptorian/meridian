@@ -571,12 +571,13 @@ export default function SettingsPanel({
 
                 <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
                   {googleAccounts.map((acc) => {
+                    const accountId = acc.id || acc._id;
                     const needsReconnect = acc.status === "reconnect_required";
                     const calendars = acc.calendars || [];
                     const selectedSet = new Set(acc.selectedCalendarIds || []);
                     return (
                       <div
-                        key={acc._id || acc.googleSub}
+                        key={accountId || acc.googleSub}
                         style={{
                           padding: "10px",
                           borderRadius: "8px",
@@ -627,7 +628,7 @@ export default function SettingsPanel({
                             )}
                             <button
                               type="button"
-                              onClick={() => onDisconnectGoogleAccount(acc._id)}
+                              onClick={() => onDisconnectGoogleAccount(accountId)}
                               style={{
                                 padding: "3px 8px",
                                 borderRadius: "6px",
@@ -661,7 +662,7 @@ export default function SettingsPanel({
                                 <input
                                   type="checkbox"
                                   checked={selectedSet.has(cal.id)}
-                                  onChange={() => onToggleCalendarSelection(acc._id, cal.id)}
+                                  onChange={() => onToggleCalendarSelection(accountId, cal.id)}
                                   style={{ accentColor: cal.backgroundColor || t.noteText, cursor: "pointer" }}
                                 />
                                 <div

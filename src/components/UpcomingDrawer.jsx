@@ -96,8 +96,8 @@ function ExpandedDayTimeline({
   );
 
   const onCommitChange = useCallback(
-    (nextBlocks) => {
-      onSetDateBlocks(dateStr, nextBlocks, true);
+    (nextBlocks, change) => {
+      onSetDateBlocks(dateStr, nextBlocks, true, change);
     },
     [dateStr, onSetDateBlocks]
   );

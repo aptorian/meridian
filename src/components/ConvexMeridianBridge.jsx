@@ -15,7 +15,6 @@ import {
   readStoredTags,
   readStoredTheme,
 } from "../utils/storage";
-import { todayStr } from "../utils/time";
 
 function formatOAuthError(err) {
   if (!err) return null;
@@ -48,6 +47,46 @@ function getLocalTimeZone() {
   }
 }
 
+function readLocalMigrationSnapshot() {
+  const hours = readStoredHours();
+  const localBlocks = readAllStoredBlocks(hours.start);
+  const localNotes = readStoredNotes();
+  const localTags = readStoredTags();
+  const hasLocalContent =
+    Object.values(localBlocks).some((arr) => arr.length > 0) ||
+    Object.values(localNotes).some((html) => html && html.trim().length > 0) ||
+    localTags.length > 0;
+
+  if (!hasLocalContent) return null;
+
+  const cleanBlocksByDate = {};
+  for (const [dateStr, dayList] of Object.entries(localBlocks)) {
+    cleanBlocksByDate[dateStr] = dayList.map((b) => ({
+      id: b.id,
+      title: b.title,
+      startMin: b.startMin,
+      endMin: b.endMin,
+      colorIndex: b.colorIndex,
+      tagId: b.tagId ?? null,
+      updatedAt: b.updatedAt || Date.now(),
+    }));
+  }
+
+  return {
+    settings: {
+      theme: readStoredTheme(),
+      darkVariant: readStoredDarkVariant(),
+      hoursStart: hours.start,
+      hoursEnd: hours.end,
+      muted: readStoredMuted(),
+      quoteCategories: readStoredQuoteCategories(),
+      tags: localTags,
+    },
+    blocksByDate: cleanBlocksByDate,
+    notesByColumn: localNotes,
+  };
+}
+
 /**
  * Connects Meridian to live Convex queries, mutations, Convex Auth,
  * and multi-account Google Calendar sync.
@@ -68,6 +107,8 @@ export default function ConvexMeridianBridge({ renderApp }) {
   const startGoogleSignInMutation = useMutation(convexApi.auth.startSignInWithGoogle);
   const completeGoogleSignInMutation = useMutation(convexApi.auth.completeSignInWithGoogle);
   const upsertDayBlocksMutation = useMutation(convexApi.planner.upsertDayBlocks);
+  const upsertBlockMutation = useMutation(convexApi.planner.upsertBlock);
+  const deleteBlockMutation = useMutation(convexApi.planner.deleteBlock);
   const upsertNoteColumnMutation = useMutation(convexApi.planner.upsertNoteColumn);
   const upsertSettingsMutation = useMutation(convexApi.planner.upsertSettings);
   const deleteTagEverywhereMutation = useMutation(convexApi.planner.deleteTagEverywhere);
@@ -77,6 +118,11 @@ export default function ConvexMeridianBridge({ renderApp }) {
   const toggleCalendarSelectionMutation = useMutation(convexApi.googleCalendar.toggleCalendarSelection);
   const syncRollingWindowAction = useAction(convexApi.googleCalendar.syncRollingWindow);
   const disconnectGoogleAccountAction = useAction(convexApi.googleCalendar.disconnectGoogleAccount);
+
+  // Capture any pre-login offline data synchronously during initial state setup,
+  // BEFORE child effects can mirror an empty cloud state into localStorage.
+  const [pendingLocalImport, setPendingLocalImport] = useState(() => readLocalMigrationSnapshot());
+  const [importResolvedForUser, setImportResolvedForUser] = useState(null);
 
   const [authError, setAuthError] = useState(null);
   const [syncStatus, setSyncStatus] = useState("idle"); // "idle" | "saving" | "error"
@@ -92,7 +138,7 @@ export default function ConvexMeridianBridge({ renderApp }) {
     return params.has("calendar_connected") || params.has("calendar_error");
   });
 
-  const importedUsersRef = useRef(new Set());
+  const importInFlightForUserRef = useRef(null);
   const lastCalendarSyncRef = useRef(0);
   const activeSyncInFlightRef = useRef(false);
 
@@ -108,59 +154,40 @@ export default function ConvexMeridianBridge({ renderApp }) {
     window.history.replaceState({}, "", url.pathname + url.search + url.hash);
   }, []);
 
-  // Safe one-time import of local offline data when a user signs into a brand-new cloud account.
+  // Safe one-time import of pre-captured offline data when signing into a brand-new cloud account.
   // Never overwrites existing cloud data because `importLocalSnapshot` is strictly insert-only.
   useEffect(() => {
     if (!userId || plannerState === undefined || plannerState === null) return;
-    if (importedUsersRef.current.has(userId)) return;
-    importedUsersRef.current.add(userId);
+    if (importResolvedForUser === userId || importInFlightForUserRef.current === userId) return;
 
     const isCloudBrandNew =
       plannerState.settings === null &&
       Object.keys(plannerState.blocksByDate || {}).length === 0 &&
       Object.keys(plannerState.notesByColumn || {}).length === 0;
-    if (!isCloudBrandNew) return;
 
-    const hours = readStoredHours();
-    const localBlocks = readAllStoredBlocks(hours.start);
-    const localNotes = readStoredNotes();
-    const localTags = readStoredTags();
-    const hasLocalContent =
-      Object.values(localBlocks).some((arr) => arr.length > 0) ||
-      Object.values(localNotes).some((html) => html && html.trim().length > 0) ||
-      localTags.length > 0;
-    if (!hasLocalContent) return;
-
-    // Strip any legacy client-only fields before uploading
-    const cleanBlocksByDate = {};
-    for (const [dateStr, dayList] of Object.entries(localBlocks)) {
-      cleanBlocksByDate[dateStr] = dayList.map((b) => ({
-        id: b.id,
-        title: b.title,
-        startMin: b.startMin,
-        endMin: b.endMin,
-        colorIndex: b.colorIndex,
-        tagId: b.tagId ?? null,
-        updatedAt: b.updatedAt || Date.now(),
-      }));
+    if (!isCloudBrandNew || !pendingLocalImport) {
+      importInFlightForUserRef.current = userId;
+      Promise.resolve().then(() => {
+        setImportResolvedForUser(userId);
+        setPendingLocalImport(null);
+      });
+      return;
     }
 
-    importLocalSnapshotMutation({
-      settings: {
-        theme: readStoredTheme(),
-        darkVariant: readStoredDarkVariant(),
-        hoursStart: hours.start,
-        hoursEnd: hours.end,
-        muted: readStoredMuted(),
-        quoteCategories: readStoredQuoteCategories(),
-        tags: localTags,
-      },
-      blocksByDate: cleanBlocksByDate,
-      notesByColumn: localNotes,
-    }).catch((err) => {
-      console.error("Failed to import local snapshot:", err);
-    });
-  }, [userId, plannerState, importLocalSnapshotMutation]);
+    importInFlightForUserRef.current = userId;
+    importLocalSnapshotMutation(pendingLocalImport)
+      .then(() => {
+        setPendingLocalImport(null);
+        setImportResolvedForUser(userId);
+      })
+      .catch((err) => {
+        console.error("Failed to import local snapshot:", err);
+        // Keep pendingLocalImport intact and allow retry on next mount rather than wiping localStorage
+        importInFlightForUserRef.current = null;
+      });
+  }, [userId, plannerState, pendingLocalImport, importResolvedForUser, importLocalSnapshotMutation]);
+
+  const canMirrorCloudToLocal = Boolean(userId && plannerState && importResolvedForUser === userId);
 
   const runCalendarSync = useCallback(
     async ({ force = false } = {}) => {
@@ -174,7 +201,6 @@ export default function ConvexMeridianBridge({ renderApp }) {
       try {
         await syncRollingWindowAction({
           timeZone: getLocalTimeZone(),
-          referenceDate: todayStr(),
         });
         setCalendarSyncStatus("idle");
       } catch (err) {
@@ -187,7 +213,6 @@ export default function ConvexMeridianBridge({ renderApp }) {
     [syncRollingWindowAction, userId]
   );
 
-  // Periodic + focus calendar sync when connected accounts exist
   const connectedAccountCount = useMemo(
     () => (googleAccounts || []).filter((a) => a.status === "connected").length,
     [googleAccounts]
@@ -214,6 +239,8 @@ export default function ConvexMeridianBridge({ renderApp }) {
   // Google sign-in (Web redirect or Electron RFC 8252 loopback)
   const handleSignIn = useCallback(async () => {
     setAuthError(null);
+    // Capture latest offline edits made right before clicking "Sign in"
+    setPendingLocalImport(readLocalMigrationSnapshot());
     try {
       if (isElectron && window.electronAPI?.prepareLoopbackAuth) {
         const { sessionId, redirectUri } = await window.electronAPI.prepareLoopbackAuth();
@@ -222,11 +249,17 @@ export default function ConvexMeridianBridge({ renderApp }) {
           const cb = await window.electronAPI.waitLoopbackAuth(sessionId, redirect);
           if (!cb?.ok) {
             if (!cb?.cancelled) {
-              setAuthError(cb?.error || "Google sign-in did not complete.");
+              const errCode = cb?.params?.convexAuthError || cb?.params?.error || cb?.error;
+              setAuthError(
+                errCode === "access_denied"
+                  ? "Google sign-in was cancelled."
+                  : errCode || "Google sign-in did not complete."
+              );
             }
             return;
           }
-          const code = cb.params?.code;
+          // @convex-dev/auth v2.1.0 returns `convexAuthCode` (fallback to `code` defensively)
+          const code = cb.params?.convexAuthCode || cb.params?.code;
           if (!code) {
             setAuthError("No sign-in code returned from Google.");
             return;
@@ -256,6 +289,9 @@ export default function ConvexMeridianBridge({ renderApp }) {
   const handleSignOut = useCallback(async () => {
     setAuthError(null);
     setCalendarError(null);
+    setPendingLocalImport(null);
+    setImportResolvedForUser(null);
+    importInFlightForUserRef.current = null;
     try {
       await authActions.signOut();
     } finally {
@@ -269,7 +305,6 @@ export default function ConvexMeridianBridge({ renderApp }) {
       setCalendarError(null);
       try {
         const timeZone = getLocalTimeZone();
-        const referenceDate = todayStr();
 
         if (isElectron && window.electronAPI?.prepareLoopbackAuth) {
           const { sessionId, redirectUri } = await window.electronAPI.prepareLoopbackAuth();
@@ -278,17 +313,16 @@ export default function ConvexMeridianBridge({ renderApp }) {
               returnUrl: redirectUri,
               loginHint: loginHint || undefined,
               timeZone,
-              referenceDate,
             });
             const cb = await window.electronAPI.waitLoopbackAuth(sessionId, url);
             if (!cb?.ok) {
               if (!cb?.cancelled) {
-                setCalendarError(formatCalendarCallbackError(cb?.params?.calendar_error || cb?.error || "connect_failed"));
+                setCalendarError(
+                  formatCalendarCallbackError(cb?.params?.calendar_error || cb?.error || "connect_failed")
+                );
               }
               return;
             }
-            // Convex HTTP callback already saved the account & ran initial sync;
-            // live queries will refresh automatically.
             lastCalendarSyncRef.current = Date.now();
           } catch (innerErr) {
             await window.electronAPI.cancelLoopbackAuth?.(sessionId);
@@ -301,7 +335,6 @@ export default function ConvexMeridianBridge({ renderApp }) {
           returnUrl: window.location.origin,
           loginHint: loginHint || undefined,
           timeZone,
-          referenceDate,
         });
         window.location.href = url;
       } catch (err) {
@@ -313,6 +346,7 @@ export default function ConvexMeridianBridge({ renderApp }) {
 
   const handleToggleCalendarSelection = useCallback(
     async (accountId, calendarId) => {
+      if (!accountId) return;
       setCalendarError(null);
       try {
         await toggleCalendarSelectionMutation({ accountId, calendarId });
@@ -326,6 +360,7 @@ export default function ConvexMeridianBridge({ renderApp }) {
 
   const handleDisconnectGoogleAccount = useCallback(
     async (accountId) => {
+      if (!accountId) return;
       setCalendarError(null);
       try {
         await disconnectGoogleAccountAction({ accountId });
@@ -336,30 +371,52 @@ export default function ConvexMeridianBridge({ renderApp }) {
     [disconnectGoogleAccountAction]
   );
 
-  const persistDayBlocks = useCallback(
-    async (dateStr, blocks) => {
+  // Atomic per-block mutations so concurrent edits to different blocks on the same day never clobber each other
+  const persistBlockChange = useCallback(
+    async (dateStr, blocks, change) => {
       if (!userId) return;
       setSyncStatus("saving");
       try {
-        await upsertDayBlocksMutation({
-          date: dateStr,
-          blocks: blocks.map((b) => ({
-            id: b.id,
-            title: b.title,
-            startMin: b.startMin,
-            endMin: b.endMin,
-            colorIndex: b.colorIndex,
-            tagId: b.tagId ?? null,
-            updatedAt: b.updatedAt || Date.now(),
-          })),
-        });
+        if (change?.type === "upsert" && change.block) {
+          const b = change.block;
+          await upsertBlockMutation({
+            date: dateStr,
+            block: {
+              id: b.id,
+              title: b.title,
+              startMin: b.startMin,
+              endMin: b.endMin,
+              colorIndex: b.colorIndex,
+              tagId: b.tagId ?? null,
+              updatedAt: b.updatedAt || Date.now(),
+            },
+          });
+        } else if (change?.type === "delete" && change.block?.id) {
+          await deleteBlockMutation({
+            date: dateStr,
+            blockId: change.block.id,
+          });
+        } else {
+          await upsertDayBlocksMutation({
+            date: dateStr,
+            blocks: blocks.map((b) => ({
+              id: b.id,
+              title: b.title,
+              startMin: b.startMin,
+              endMin: b.endMin,
+              colorIndex: b.colorIndex,
+              tagId: b.tagId ?? null,
+              updatedAt: b.updatedAt || Date.now(),
+            })),
+          });
+        }
         setSyncStatus("idle");
       } catch (err) {
-        console.error("Failed to sync day blocks:", err);
+        console.error("Failed to sync block change:", err);
         setSyncStatus("error");
       }
     },
-    [upsertDayBlocksMutation, userId]
+    [deleteBlockMutation, upsertBlockMutation, upsertDayBlocksMutation, userId]
   );
 
   const persistNoteColumn = useCallback(
@@ -412,7 +469,7 @@ export default function ConvexMeridianBridge({ renderApp }) {
   return renderApp({
     backendConfigured: true,
     user: viewer ?? null,
-    isHydrated: viewer !== undefined && (viewer === null || plannerState !== undefined),
+    canMirrorCloudToLocal,
     cloudState: plannerState ?? null,
     googleAccounts: googleAccounts ?? [],
     authError: effectiveAuthError,
@@ -426,7 +483,7 @@ export default function ConvexMeridianBridge({ renderApp }) {
     onToggleCalendarSelection: handleToggleCalendarSelection,
     onRefreshCalendars: () => runCalendarSync({ force: true }),
     onDisconnectGoogleAccount: handleDisconnectGoogleAccount,
-    persistDayBlocks,
+    persistBlockChange,
     persistNoteColumn,
     persistSettings,
     persistDeleteTag,

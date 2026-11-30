@@ -220,7 +220,10 @@ function prepareLoopbackAuth() {
           res.end("Not found");
           return;
         }
-        const errParam = reqUrl.searchParams.get("error") || reqUrl.searchParams.get("calendar_error");
+        const errParam =
+          reqUrl.searchParams.get("convexAuthError") ||
+          reqUrl.searchParams.get("error") ||
+          reqUrl.searchParams.get("calendar_error");
         const ok = !errParam;
         res.writeHead(ok ? 200 : 400, { "Content-Type": "text/html; charset=utf-8" });
         res.end(

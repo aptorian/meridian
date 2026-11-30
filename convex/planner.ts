@@ -241,6 +241,104 @@ export const upsertDayBlocks = mutation({
   },
 });
 
+/**
+ * Atomically creates or updates a single block on a given date so concurrent
+ * edits to different blocks on two devices never overwrite each other.
+ */
+export const upsertBlock = mutation({
+  args: {
+    date: v.string(),
+    block: vBlock,
+  },
+  returns: v.object({
+    date: v.string(),
+    blockId: v.string(),
+    updatedAt: v.number(),
+  }),
+  handler: async (ctx, args) => {
+    const userId = await requireAuthUserId(ctx);
+    assertValidDateKey(args.date);
+
+    const cleaned = sanitizeBlocks([args.block]);
+    if (cleaned.length === 0) {
+      throw new ConvexError("Invalid block time range.");
+    }
+    const nextBlock = cleaned[0];
+    const now = Date.now();
+
+    const existing = await ctx.db
+      .query("dayBlocks")
+      .withIndex("by_user_date", (q) =>
+        q.eq("userId", userId).eq("date", args.date),
+      )
+      .unique();
+
+    if (existing) {
+      const idx = existing.blocks.findIndex((b) => b.id === nextBlock.id);
+      const nextBlocks =
+        idx >= 0
+          ? existing.blocks.map((b, i) => (i === idx ? nextBlock : b))
+          : [...existing.blocks, nextBlock];
+      await ctx.db.patch(existing._id, {
+        blocks: nextBlocks,
+        updatedAt: now,
+      });
+    } else {
+      await ctx.db.insert("dayBlocks", {
+        userId,
+        date: args.date,
+        blocks: [nextBlock],
+        updatedAt: now,
+      });
+    }
+
+    return { date: args.date, blockId: nextBlock.id, updatedAt: now };
+  },
+});
+
+/**
+ * Atomically deletes a single block by ID on a given date without clobbering
+ * other blocks added concurrently on another device.
+ */
+export const deleteBlock = mutation({
+  args: {
+    date: v.string(),
+    blockId: v.string(),
+  },
+  returns: v.object({
+    date: v.string(),
+    deleted: v.boolean(),
+    updatedAt: v.number(),
+  }),
+  handler: async (ctx, args) => {
+    const userId = await requireAuthUserId(ctx);
+    assertValidDateKey(args.date);
+
+    const now = Date.now();
+    const existing = await ctx.db
+      .query("dayBlocks")
+      .withIndex("by_user_date", (q) =>
+        q.eq("userId", userId).eq("date", args.date),
+      )
+      .unique();
+
+    if (!existing) {
+      return { date: args.date, deleted: false, updatedAt: now };
+    }
+
+    const nextBlocks = existing.blocks.filter((b) => b.id !== args.blockId);
+    if (nextBlocks.length === existing.blocks.length) {
+      return { date: args.date, deleted: false, updatedAt: now };
+    }
+
+    await ctx.db.patch(existing._id, {
+      blocks: nextBlocks,
+      updatedAt: now,
+    });
+    return { date: args.date, deleted: true, updatedAt: now };
+  },
+});
+
 export const upsertNoteColumn = mutation({
   args: {
     columnKey: v.string(),

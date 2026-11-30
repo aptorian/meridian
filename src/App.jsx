@@ -37,7 +37,7 @@ import ConvexMeridianBridge from "./components/ConvexMeridianBridge";
 const OFFLINE_CLOUD = {
   backendConfigured: false,
   user: null,
-  isHydrated: true,
+  canMirrorCloudToLocal: false,
   cloudState: null,
   googleAccounts: [],
   authError: null,
@@ -51,7 +51,7 @@ const OFFLINE_CLOUD = {
   onToggleCalendarSelection: () => {},
   onRefreshCalendars: () => {},
   onDisconnectGoogleAccount: () => {},
-  persistDayBlocks: () => {},
+  persistBlockChange: () => {},
   persistNoteColumn: () => {},
   persistSettings: () => {},
   persistDeleteTag: () => {},
@@ -87,7 +87,7 @@ function MeridianApp({ cloud }) {
 
   const lastUsedTagRef = useRef(null);
 
-  const isCloudActive = !!(cloud.user && cloud.cloudState);
+  const isCloudActive = Boolean(cloud.user && cloud.cloudState && cloud.canMirrorCloudToLocal);
   const remoteSettings = isCloudActive ? cloud.cloudState.settings : null;
 
   // Derived active state: live Convex data when signed in, localStorage state when offline
@@ -244,7 +244,7 @@ function MeridianApp({ cloud }) {
   }, [blocksByDate]);
 
   const setDateBlocks = useCallback(
-    (dateStr, updaterOrBlocks, shouldPersist = false) => {
+    (dateStr, updaterOrBlocks, shouldPersist = false, change = null) => {
       const current = blocksByDateRef.current[dateStr] || [];
       const nextDay = typeof updaterOrBlocks === "function" ? updaterOrBlocks(current) : updaterOrBlocks;
 
@@ -263,7 +263,7 @@ function MeridianApp({ cloud }) {
 
       if (isCloudActive) {
         setDraftBlocksByDate((prev) => ({ ...prev, [dateStr]: nextDay }));
-        Promise.resolve(cloud.persistDayBlocks(dateStr, nextDay)).finally(() => {
+        Promise.resolve(cloud.persistBlockChange(dateStr, nextDay, change)).finally(() => {
           setDraftBlocksByDate((prev) => {
             if (!(dateStr in prev)) return prev;
             const copy = { ...prev };
@@ -282,7 +282,7 @@ function MeridianApp({ cloud }) {
   );
 
   const commitCurrentBlocks = useCallback(
-    (nextBlocks) => setDateBlocks(selectedDate, nextBlocks, true),
+    (nextBlocks, change) => setDateBlocks(selectedDate, nextBlocks, true, change),
     [selectedDate, setDateBlocks]
   );
 
