@@ -7,11 +7,12 @@ import {
   THEME_KEY,
   isElectron,
 } from "./constants/storage";
-import { getActiveColors, getActiveTheme } from "./constants/themes";
+import { THEMES, VALID_DARK_VARIANTS, getActiveColors, getActiveTheme } from "./constants/themes";
 import { useBlockEditing } from "./hooks/useBlockEditing";
-import { isSafeHttpUrl } from "./utils/sanitize";
+import { isSafeHttpUrl, sanitizeNoteHtml } from "./utils/sanitize";
 import {
   readAllStoredBlocks,
+  readFrozenCalendarEvents,
   readStoredDarkVariant,
   readStoredHours,
   readStoredMuted,
@@ -20,6 +21,7 @@ import {
   readStoredTags,
   readStoredTheme,
   writeAllStoredBlocks,
+  writeFrozenCalendarEvents,
   writeStoredHours,
   writeStoredNotes,
 } from "./utils/storage";
@@ -30,22 +32,53 @@ import QuoteBar from "./components/QuoteBar";
 import NotepadArea from "./components/NotepadArea";
 import UpcomingDrawer from "./components/UpcomingDrawer";
 import SettingsPanel from "./components/SettingsPanel";
+import ConvexMeridianBridge from "./components/ConvexMeridianBridge";
 
-export default function Meridian() {
+const OFFLINE_CLOUD = {
+  backendConfigured: false,
+  user: null,
+  isHydrated: true,
+  cloudState: null,
+  googleAccounts: [],
+  authError: null,
+  syncStatus: "idle",
+  calendarSyncStatus: "idle",
+  calendarError: null,
+  openSettingsInitially: false,
+  onSignIn: () => {},
+  onSignOut: () => {},
+  onConnectGoogleAccount: () => {},
+  onToggleCalendarSelection: () => {},
+  onRefreshCalendars: () => {},
+  onDisconnectGoogleAccount: () => {},
+  persistDayBlocks: () => {},
+  persistNoteColumn: () => {},
+  persistSettings: () => {},
+  persistDeleteTag: () => {},
+};
+
+function MeridianApp({ cloud }) {
   const [today, setToday] = useState(() => todayStr());
   const [selectedDate, setSelectedDate] = useState(() => todayStr());
-  const [hours, setHours] = useState(() => readStoredHours());
-  const [blocksByDate, setBlocksByDate] = useState(() => readAllStoredBlocks(readStoredHours().start));
-  const [notesByColumn, setNotesByColumn] = useState(() => readStoredNotes());
-  const [notesVersion, setNotesVersion] = useState(0);
-  const [tags, setTags] = useState(() => readStoredTags());
-  const [theme, setTheme] = useState(() => readStoredTheme());
-  const [darkVariant, setDarkVariant] = useState(() => readStoredDarkVariant());
-  const [isMuted, setIsMuted] = useState(() => readStoredMuted());
-  const [quoteCategories, setQuoteCategories] = useState(() => readStoredQuoteCategories());
+
+  // Local state (authoritative offline; serves as optimistic draft layer when signed into Convex)
+  const [localHours, setLocalHours] = useState(() => readStoredHours());
+  const [localBlocksByDate, setLocalBlocksByDate] = useState(() =>
+    readAllStoredBlocks(readStoredHours().start)
+  );
+  // In-flight drag/edit drafts per date so 60fps gestures never wait on Convex round-trips
+  const [draftBlocksByDate, setDraftBlocksByDate] = useState({});
+  const [localNotesByColumn, setLocalNotesByColumn] = useState(() => readStoredNotes());
+  const [localNotesVersion, setLocalNotesVersion] = useState(0);
+  const [localTags, setLocalTags] = useState(() => readStoredTags());
+  const [localTheme, setLocalTheme] = useState(() => readStoredTheme());
+  const [localDarkVariant, setLocalDarkVariant] = useState(() => readStoredDarkVariant());
+  const [localMuted, setLocalMuted] = useState(() => readStoredMuted());
+  const [localQuoteCategories, setLocalQuoteCategories] = useState(() => readStoredQuoteCategories());
+  const [localFrozenCalendar, setLocalFrozenCalendar] = useState(() => readFrozenCalendarEvents());
 
   const [isLocked, setIsLocked] = useState(true);
-  const [showSettings, setShowSettings] = useState(false);
+  const [showSettings, setShowSettings] = useState(() => !!cloud.openSettingsInitially);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [updateInfo, setUpdateInfo] = useState(null);
   const [isVertical, setIsVertical] = useState(
@@ -54,12 +87,101 @@ export default function Meridian() {
 
   const lastUsedTagRef = useRef(null);
 
+  const isCloudActive = !!(cloud.user && cloud.cloudState);
+  const remoteSettings = isCloudActive ? cloud.cloudState.settings : null;
+
+  // Derived active state: live Convex data when signed in, localStorage state when offline
+  const theme = remoteSettings?.theme && THEMES[remoteSettings.theme] ? remoteSettings.theme : localTheme;
+  const darkVariant =
+    remoteSettings?.darkVariant && VALID_DARK_VARIANTS.has(remoteSettings.darkVariant)
+      ? remoteSettings.darkVariant
+      : localDarkVariant;
+  const hours = useMemo(() => {
+    if (
+      remoteSettings &&
+      typeof remoteSettings.hoursStart === "number" &&
+      typeof remoteSettings.hoursEnd === "number"
+    ) {
+      return { start: remoteSettings.hoursStart, end: remoteSettings.hoursEnd };
+    }
+    return localHours;
+  }, [localHours, remoteSettings]);
+  const isMuted = typeof remoteSettings?.muted === "boolean" ? remoteSettings.muted : localMuted;
+  const quoteCategories =
+    Array.isArray(remoteSettings?.quoteCategories) && remoteSettings.quoteCategories.length > 0
+      ? remoteSettings.quoteCategories
+      : localQuoteCategories;
+  const tags = useMemo(
+    () => (Array.isArray(remoteSettings?.tags) ? remoteSettings.tags : localTags),
+    [localTags, remoteSettings]
+  );
+
+  const blocksByDate = useMemo(() => {
+    const base = isCloudActive && cloud.cloudState.blocksByDate ? cloud.cloudState.blocksByDate : localBlocksByDate;
+    if (Object.keys(draftBlocksByDate).length === 0) return base;
+    return { ...base, ...draftBlocksByDate };
+  }, [cloud.cloudState, draftBlocksByDate, isCloudActive, localBlocksByDate]);
+
+  const notesByColumn = useMemo(() => {
+    if (!isCloudActive || !cloud.cloudState.notesByColumn) return localNotesByColumn;
+    const sanitized = {};
+    for (const [k, v] of Object.entries(cloud.cloudState.notesByColumn)) {
+      sanitized[k] = sanitizeNoteHtml(v);
+    }
+    return sanitized;
+  }, [cloud.cloudState, isCloudActive, localNotesByColumn]);
+
+  const notesVersion = useMemo(() => {
+    if (!isCloudActive) return localNotesVersion;
+    const keys = Object.keys(notesByColumn).sort();
+    let len = localNotesVersion;
+    for (const k of keys) len += (notesByColumn[k] || "").length;
+    return len;
+  }, [isCloudActive, localNotesVersion, notesByColumn]);
+
+  const calendarEventsByDate = useMemo(() => {
+    const merged = { ...localFrozenCalendar };
+    const remoteDays = cloud.cloudState?.calendarDays;
+    if (remoteDays && typeof remoteDays === "object") {
+      for (const [dateStr, dayDoc] of Object.entries(remoteDays)) {
+        if (Array.isArray(dayDoc?.events)) {
+          merged[dateStr] = dayDoc.events;
+        }
+      }
+    }
+    return merged;
+  }, [cloud.cloudState?.calendarDays, localFrozenCalendar]);
+
+  // Mirror live cloud data into localStorage cache (pure external-system side effect, no setState)
+  useEffect(() => {
+    if (!isCloudActive) return;
+    if (cloud.cloudState.blocksByDate) writeAllStoredBlocks(cloud.cloudState.blocksByDate);
+    writeStoredNotes(notesByColumn);
+    writeStoredHours(hours.start, hours.end);
+    const remoteDays = cloud.cloudState.calendarDays;
+    if (remoteDays && typeof remoteDays === "object") {
+      const frozenOnly = {};
+      for (const [dateStr, dayDoc] of Object.entries(remoteDays)) {
+        if (dayDoc?.frozen && Array.isArray(dayDoc.events)) {
+          frozenOnly[dateStr] = dayDoc.events;
+        }
+      }
+      if (Object.keys(frozenOnly).length > 0) {
+        writeFrozenCalendarEvents(frozenOnly);
+      }
+    }
+  }, [cloud.cloudState, hours.end, hours.start, isCloudActive, notesByColumn]);
+
   const t = useMemo(() => getActiveTheme(theme, darkVariant), [theme, darkVariant]);
   const activeColors = useMemo(() => getActiveColors(theme, darkVariant), [theme, darkVariant]);
   const blocks = useMemo(() => blocksByDate[selectedDate] || [], [blocksByDate, selectedDate]);
+  const selectedDayCalendarEvents = useMemo(
+    () => calendarEventsByDate[selectedDate] || [],
+    [calendarEventsByDate, selectedDate]
+  );
   const isToday = selectedDate === today;
 
-  // Midnight rollover: keep `today` fresh if desktop app stays open overnight
+  // Midnight rollover
   useEffect(() => {
     const id = setInterval(() => {
       const current = todayStr();
@@ -74,7 +196,7 @@ export default function Meridian() {
     return () => clearInterval(id);
   }, []);
 
-  // Responsive horizontal / vertical layout listener
+  // Responsive layout
   useEffect(() => {
     const mq = window.matchMedia("(max-width: 700px)");
     const handler = (e) => setIsVertical(e.matches);
@@ -82,19 +204,15 @@ export default function Meridian() {
     return () => mq.removeEventListener("change", handler);
   }, []);
 
-  // Electron update notifications (properly unsubscribed on unmount)
+  // Electron update notifications
   useEffect(() => {
     if (!isElectron || !window.electronAPI?.onUpdateAvailable) return undefined;
     return window.electronAPI.onUpdateAvailable((info) => setUpdateInfo(info));
   }, []);
 
-  // Persist theme & sync CSS custom properties for notepad styling + favicon
+  // Theme side effects (body bg, CSS custom properties, relative favicon)
   useEffect(() => {
-    try {
-      localStorage.setItem(THEME_KEY, theme);
-    } catch {
-      // ignore
-    }
+    try { localStorage.setItem(THEME_KEY, theme); } catch { /* ignore */ }
     document.body.style.backgroundColor = t.bgLocked;
     document.body.style.color = t.noteText;
     const root = document.documentElement;
@@ -107,61 +225,64 @@ export default function Meridian() {
   }, [theme, t]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(DARK_VARIANT_KEY, darkVariant);
-    } catch {
-      // ignore
-    }
+    try { localStorage.setItem(DARK_VARIANT_KEY, darkVariant); } catch { /* ignore */ }
   }, [darkVariant]);
-
   useEffect(() => {
-    try {
-      localStorage.setItem(MUTE_KEY, String(isMuted));
-    } catch {
-      // ignore
-    }
+    try { localStorage.setItem(MUTE_KEY, String(isMuted)); } catch { /* ignore */ }
   }, [isMuted]);
-
   useEffect(() => {
-    try {
-      localStorage.setItem(TAGS_KEY, JSON.stringify(tags));
-    } catch {
-      // ignore
-    }
+    try { localStorage.setItem(TAGS_KEY, JSON.stringify(tags)); } catch { /* ignore */ }
   }, [tags]);
-
   useEffect(() => {
-    try {
-      localStorage.setItem(QUOTE_CATEGORIES_KEY, JSON.stringify(quoteCategories));
-    } catch {
-      // ignore
-    }
+    try { localStorage.setItem(QUOTE_CATEGORIES_KEY, JSON.stringify(quoteCategories)); } catch { /* ignore */ }
   }, [quoteCategories]);
 
-  // Unified date-scoped block update (persists to localStorage only on commit)
-  const setDateBlocks = useCallback((dateStr, updaterOrBlocks, shouldPersist = false) => {
-    setBlocksByDate((prev) => {
-      const current = prev[dateStr] || [];
+  // Unified date-scoped block update (drafts stay instant during drag; commit writes to localStorage + Convex)
+  const blocksByDateRef = useRef(blocksByDate);
+  useEffect(() => {
+    blocksByDateRef.current = blocksByDate;
+  }, [blocksByDate]);
+
+  const setDateBlocks = useCallback(
+    (dateStr, updaterOrBlocks, shouldPersist = false) => {
+      const current = blocksByDateRef.current[dateStr] || [];
       const nextDay = typeof updaterOrBlocks === "function" ? updaterOrBlocks(current) : updaterOrBlocks;
-      const nextAll = { ...prev, [dateStr]: nextDay };
-      if (shouldPersist) {
-        writeAllStoredBlocks(nextAll);
+
+      if (!shouldPersist) {
+        if (isCloudActive) {
+          setDraftBlocksByDate((prev) => ({ ...prev, [dateStr]: nextDay }));
+        } else {
+          setLocalBlocksByDate((prev) => ({ ...prev, [dateStr]: nextDay }));
+        }
+        return;
       }
-      return nextAll;
-    });
-  }, []);
+
+      const nextAll = { ...blocksByDateRef.current, [dateStr]: nextDay };
+      writeAllStoredBlocks(nextAll);
+      setLocalBlocksByDate(nextAll);
+
+      if (isCloudActive) {
+        setDraftBlocksByDate((prev) => ({ ...prev, [dateStr]: nextDay }));
+        Promise.resolve(cloud.persistDayBlocks(dateStr, nextDay)).finally(() => {
+          setDraftBlocksByDate((prev) => {
+            if (!(dateStr in prev)) return prev;
+            const copy = { ...prev };
+            delete copy[dateStr];
+            return copy;
+          });
+        });
+      }
+    },
+    [cloud, isCloudActive]
+  );
 
   const setCurrentBlocks = useCallback(
-    (updater) => {
-      setDateBlocks(selectedDate, updater, false);
-    },
+    (updater) => setDateBlocks(selectedDate, updater, false),
     [selectedDate, setDateBlocks]
   );
 
   const commitCurrentBlocks = useCallback(
-    (nextBlocks) => {
-      setDateBlocks(selectedDate, nextBlocks, true);
-    },
+    (nextBlocks) => setDateBlocks(selectedDate, nextBlocks, true),
     [selectedDate, setDateBlocks]
   );
 
@@ -186,20 +307,58 @@ export default function Meridian() {
     [mainEditing]
   );
 
-  const handleSaveNoteColumn = useCallback((columnKey, cleanHtml) => {
-    setNotesByColumn((prev) => {
-      if (prev[columnKey] === cleanHtml) return prev;
-      const next = { ...prev, [columnKey]: cleanHtml };
-      writeStoredNotes(next);
-      return next;
-    });
-  }, []);
+  const handleSignOut = useCallback(async () => {
+    await cloud.onSignOut();
+    setLocalBlocksByDate({});
+    setDraftBlocksByDate({});
+    setLocalNotesByColumn({});
+    setLocalTags([]);
+    setLocalFrozenCalendar({});
+    setLocalNotesVersion((v) => v + 1);
+  }, [cloud]);
 
-  const handleChangeHours = useCallback((start, end) => {
-    if (start >= end || start < 0 || end > 24) return;
-    setHours({ start, end });
-    writeStoredHours(start, end);
-  }, []);
+  const handleSaveNoteColumn = useCallback(
+    (columnKey, cleanHtml) => {
+      setLocalNotesByColumn((prev) => {
+        if (prev[columnKey] === cleanHtml) return prev;
+        const next = { ...prev, [columnKey]: cleanHtml };
+        writeStoredNotes(next);
+        return next;
+      });
+      cloud.persistNoteColumn(columnKey, cleanHtml);
+    },
+    [cloud]
+  );
+
+  const handleCycleTheme = useCallback(() => {
+    const next = theme === "light" ? "dark" : theme === "dark" ? "ink" : "light";
+    setLocalTheme(next);
+    cloud.persistSettings({ theme: next });
+  }, [cloud, theme]);
+
+  const handleSetDarkVariant = useCallback(
+    (variant) => {
+      setLocalDarkVariant(variant);
+      cloud.persistSettings({ darkVariant: variant });
+    },
+    [cloud]
+  );
+
+  const handleToggleMute = useCallback(() => {
+    const next = !isMuted;
+    setLocalMuted(next);
+    cloud.persistSettings({ muted: next });
+  }, [cloud, isMuted]);
+
+  const handleChangeHours = useCallback(
+    (start, end) => {
+      if (start >= end || start < 0 || end > 24) return;
+      setLocalHours({ start, end });
+      writeStoredHours(start, end);
+      cloud.persistSettings({ hoursStart: start, hoursEnd: end });
+    },
+    [cloud]
+  );
 
   const handleAddTag = useCallback(
     (name) => {
@@ -212,24 +371,31 @@ export default function Meridian() {
         }
       }
       const newTagId = `tag_${Date.now()}`;
-      // Migrate _general notes to the first tag created
-      if (tags.length === 0) {
-        setNotesByColumn((prev) => {
-          if (!prev._general) return prev;
-          const next = { ...prev, [newTagId]: prev._general };
+      if (tags.length === 0 && notesByColumn._general) {
+        const migratedHtml = notesByColumn._general;
+        setLocalNotesByColumn((prev) => {
+          const next = { ...prev, [newTagId]: migratedHtml };
           writeStoredNotes(next);
-          setNotesVersion((v) => v + 1);
           return next;
         });
+        setLocalNotesVersion((v) => v + 1);
+        cloud.persistNoteColumn(newTagId, migratedHtml);
       }
-      setTags((prev) => [...prev, { id: newTagId, name, colorIndex }]);
+      const nextTags = [...tags, { id: newTagId, name, colorIndex }];
+      setLocalTags(nextTags);
+      cloud.persistSettings({ tags: nextTags });
     },
-    [activeColors.length, tags]
+    [activeColors.length, cloud, notesByColumn._general, tags]
   );
 
-  const handleChangeTagColor = useCallback((tagId, colorIndex) => {
-    setTags((prev) => prev.map((tg) => (tg.id === tagId ? { ...tg, colorIndex } : tg)));
-  }, []);
+  const handleChangeTagColor = useCallback(
+    (tagId, colorIndex) => {
+      const nextTags = tags.map((tg) => (tg.id === tagId ? { ...tg, colorIndex } : tg));
+      setLocalTags(nextTags);
+      cloud.persistSettings({ tags: nextTags });
+    },
+    [cloud, tags]
+  );
 
   const countBlocksWithTag = useCallback(
     (tagId) => {
@@ -248,28 +414,31 @@ export default function Meridian() {
     (tagId) => {
       const target = tags.find((tg) => tg.id === tagId);
       const fallbackColor = target ? target.colorIndex : 0;
-      // Clear tag across ALL dates (not just the currently viewed day!)
-      setBlocksByDate((prev) => {
-        const next = {};
-        for (const [dateStr, dayList] of Object.entries(prev)) {
-          next[dateStr] = dayList.map((b) =>
-            b.tagId === tagId ? { ...b, tagId: null, colorIndex: fallbackColor, updatedAt: Date.now() } : b
-          );
-        }
-        writeAllStoredBlocks(next);
-        return next;
-      });
-      setTags((prev) => prev.filter((tg) => tg.id !== tagId));
+      const nextAll = {};
+      for (const [dateStr, dayList] of Object.entries(blocksByDateRef.current)) {
+        nextAll[dateStr] = dayList.map((b) =>
+          b.tagId === tagId ? { ...b, tagId: null, colorIndex: fallbackColor, updatedAt: Date.now() } : b
+        );
+      }
+      setLocalBlocksByDate(nextAll);
+      writeAllStoredBlocks(nextAll);
+      setLocalTags((prev) => prev.filter((tg) => tg.id !== tagId));
+      cloud.persistDeleteTag(tagId);
     },
-    [tags]
+    [cloud, tags]
   );
 
-  const handleToggleQuoteCategory = useCallback((cat) => {
-    setQuoteCategories((prev) => {
-      const next = prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat];
-      return next.length === 0 ? prev : next;
-    });
-  }, []);
+  const handleToggleQuoteCategory = useCallback(
+    (cat) => {
+      const next = quoteCategories.includes(cat)
+        ? quoteCategories.filter((c) => c !== cat)
+        : [...quoteCategories, cat];
+      if (next.length === 0) return;
+      setLocalQuoteCategories(next);
+      cloud.persistSettings({ quoteCategories: next });
+    },
+    [cloud, quoteCategories]
+  );
 
   return (
     <div
@@ -296,15 +465,14 @@ export default function Meridian() {
           mainEditing.resetInteraction();
         }}
         theme={theme}
-        onCycleTheme={() => setTheme((prev) => (prev === "light" ? "dark" : prev === "dark" ? "ink" : "light"))}
+        onCycleTheme={handleCycleTheme}
         onToggleSettings={() => setShowSettings((prev) => !prev)}
         isMuted={isMuted}
-        onToggleMute={() => setIsMuted((p) => !p)}
+        onToggleMute={handleToggleMute}
         onNavigateDate={navigateDate}
         t={t}
       />
 
-      {/* Update banner (Electron only) */}
       {updateInfo && (
         <div
           style={{
@@ -349,7 +517,7 @@ export default function Meridian() {
       >
         <Timeline
           blocks={blocks}
-          calendarEvents={[]}
+          calendarEvents={selectedDayCalendarEvents}
           hoursStart={hours.start}
           hoursEnd={hours.end}
           isLocked={isLocked}
@@ -382,10 +550,8 @@ export default function Meridian() {
         )}
       </div>
 
-      {/* Quote (desktop only) */}
       {!isVertical && <QuoteBar selectedDate={selectedDate} quoteCategories={quoteCategories} t={t} />}
 
-      {/* Notepad area (desktop only) */}
       {!isVertical && (
         <div
           style={{
@@ -415,14 +581,13 @@ export default function Meridian() {
         </div>
       )}
 
-      {/* Upcoming days drawer (desktop only) */}
       {!isVertical && (
         <UpcomingDrawer
           open={drawerOpen}
           onToggle={(val) => setDrawerOpen((prev) => (typeof val === "boolean" ? val : !prev))}
           today={today}
           blocksByDate={blocksByDate}
-          calendarEventsByDate={{}}
+          calendarEventsByDate={calendarEventsByDate}
           onSetDateBlocks={setDateBlocks}
           hoursStart={hours.start}
           hoursEnd={hours.end}
@@ -441,7 +606,7 @@ export default function Meridian() {
         theme={theme}
         t={t}
         darkVariant={darkVariant}
-        onSetDarkVariant={setDarkVariant}
+        onSetDarkVariant={handleSetDarkVariant}
         hoursStart={hours.start}
         hoursEnd={hours.end}
         onChangeHours={handleChangeHours}
@@ -453,9 +618,27 @@ export default function Meridian() {
         countBlocksWithTag={countBlocksWithTag}
         quoteCategories={quoteCategories}
         onToggleQuoteCategory={handleToggleQuoteCategory}
-        backendConfigured={false}
-        user={null}
+        backendConfigured={cloud.backendConfigured}
+        user={cloud.user}
+        authError={cloud.authError}
+        onSignIn={cloud.onSignIn}
+        onSignOut={handleSignOut}
+        syncStatus={cloud.syncStatus}
+        googleAccounts={cloud.googleAccounts}
+        calendarSyncStatus={cloud.calendarSyncStatus}
+        calendarError={cloud.calendarError}
+        onConnectGoogleAccount={cloud.onConnectGoogleAccount}
+        onToggleCalendarSelection={cloud.onToggleCalendarSelection}
+        onRefreshCalendars={cloud.onRefreshCalendars}
+        onDisconnectGoogleAccount={cloud.onDisconnectGoogleAccount}
       />
     </div>
   );
+}
+
+export default function App({ backendConfigured = false }) {
+  if (!backendConfigured) {
+    return <MeridianApp cloud={OFFLINE_CLOUD} />;
+  }
+  return <ConvexMeridianBridge renderApp={(cloud) => <MeridianApp cloud={cloud} />} />;
 }

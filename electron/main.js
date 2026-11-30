@@ -141,7 +141,16 @@ app.on("open-url", (event, url) => {
 });
 
 // --- Loopback OAuth server (RFC 8252: reliable on unsigned macOS & Windows) ---
-let activeLoopbackServer = null;
+const loopbackSessions = new Map();
+let loopbackCounter = 0;
+
+function cleanupLoopbackSession(sessionId) {
+  const session = loopbackSessions.get(sessionId);
+  if (!session) return;
+  loopbackSessions.delete(sessionId);
+  if (session.timeoutId) clearTimeout(session.timeoutId);
+  try { session.server.close(); } catch { /* ignore */ }
+}
 
 function buildCallbackHtml(ok, message) {
   const safeMsg = String(message || "").replace(/[<>&"]/g, (ch) => (
@@ -180,23 +189,27 @@ function buildCallbackHtml(ok, message) {
 </html>`;
 }
 
-function startLoopbackAuth(buildUrlTemplate) {
-  if (activeLoopbackServer) {
-    try { activeLoopbackServer.close(); } catch { /* ignore */ }
-    activeLoopbackServer = null;
+function prepareLoopbackAuth() {
+  // Close any stale sessions before opening a new one
+  for (const id of Array.from(loopbackSessions.keys())) {
+    cleanupLoopbackSession(id);
   }
 
   return new Promise((resolve, reject) => {
+    const sessionId = `lb_${++loopbackCounter}_${Date.now()}`;
+    let resolveResult = null;
     let settled = false;
-    let timeoutId = null;
+    let bufferedResult = null;
 
-    const finish = (fn, val) => {
+    const deliver = (payload) => {
       if (settled) return;
       settled = true;
-      if (timeoutId) clearTimeout(timeoutId);
-      try { server.close(); } catch { /* ignore */ }
-      if (activeLoopbackServer === server) activeLoopbackServer = null;
-      fn(val);
+      if (resolveResult) {
+        cleanupLoopbackSession(sessionId);
+        resolveResult(payload);
+      } else {
+        bufferedResult = payload;
+      }
     };
 
     const server = http.createServer((req, res) => {
@@ -207,7 +220,7 @@ function startLoopbackAuth(buildUrlTemplate) {
           res.end("Not found");
           return;
         }
-        const errParam = reqUrl.searchParams.get("error");
+        const errParam = reqUrl.searchParams.get("error") || reqUrl.searchParams.get("calendar_error");
         const ok = !errParam;
         res.writeHead(ok ? 200 : 400, { "Content-Type": "text/html; charset=utf-8" });
         res.end(
@@ -222,7 +235,7 @@ function startLoopbackAuth(buildUrlTemplate) {
           if (mainWindow.isMinimized()) mainWindow.restore();
           mainWindow.focus();
         }
-        finish(resolve, {
+        deliver({
           ok,
           search: reqUrl.search,
           params: Object.fromEntries(reqUrl.searchParams.entries()),
@@ -230,38 +243,60 @@ function startLoopbackAuth(buildUrlTemplate) {
       } catch (err) {
         res.writeHead(500, { "Content-Type": "text/plain" });
         res.end("Callback error");
-        finish(reject, err);
+        deliver({ ok: false, error: err?.message || "Callback error", params: {} });
       }
     });
 
-    activeLoopbackServer = server;
-    server.on("error", (err) => finish(reject, err));
+    server.on("error", (err) => {
+      cleanupLoopbackSession(sessionId);
+      reject(err);
+    });
 
     server.listen(0, "127.0.0.1", () => {
       const addr = server.address();
       if (!addr || typeof addr === "string") {
-        finish(reject, new Error("Failed to bind loopback port"));
+        cleanupLoopbackSession(sessionId);
+        reject(new Error("Failed to bind loopback port"));
         return;
       }
       const redirectUri = `http://127.0.0.1:${addr.port}/callback`;
-      let targetUrl;
-      try {
-        targetUrl = String(buildUrlTemplate || "").replace("__REDIRECT_URI__", encodeURIComponent(redirectUri));
-        if (!isSafeExternalUrl(targetUrl)) {
-          finish(reject, new Error("Blocked unsafe OAuth URL"));
-          return;
-        }
-      } catch (err) {
-        finish(reject, err);
-        return;
-      }
-
-      shell.openExternal(targetUrl);
-
-      timeoutId = setTimeout(() => {
-        finish(resolve, { ok: false, cancelled: true, error: "Sign-in timed out" });
+      const timeoutId = setTimeout(() => {
+        deliver({ ok: false, cancelled: true, error: "Sign-in timed out", params: {} });
       }, 3 * 60 * 1000);
+
+      loopbackSessions.set(sessionId, {
+        server,
+        timeoutId,
+        attachWaiter: (cb) => {
+          if (bufferedResult) {
+            const res = bufferedResult;
+            bufferedResult = null;
+            cleanupLoopbackSession(sessionId);
+            cb(res);
+          } else {
+            resolveResult = cb;
+          }
+        },
+        cancel: () => deliver({ ok: false, cancelled: true, error: "Cancelled", params: {} }),
+      });
+
+      resolve({ sessionId, redirectUri });
     });
+  });
+}
+
+function waitLoopbackAuth(sessionId, authUrl) {
+  const session = loopbackSessions.get(sessionId);
+  if (!session) {
+    return Promise.resolve({ ok: false, error: "Auth session expired", params: {} });
+  }
+  if (!isSafeExternalUrl(authUrl)) {
+    cleanupLoopbackSession(sessionId);
+    return Promise.reject(new Error("Blocked unsafe OAuth URL"));
+  }
+  return new Promise((resolve) => {
+    session.attachWaiter(resolve);
+    shell.openExternal(authUrl);
   });
 }
 
@@ -419,9 +454,19 @@ ipcMain.handle("open-external", (event, url) => {
   shell.openExternal(url);
   return true;
 });
-ipcMain.handle("auth-loopback-start", async (event, authUrlTemplate) => {
+ipcMain.handle("auth-loopback-prepare", async (event) => {
   if (!isFromMainFrame(event)) throw new Error("Unauthorized IPC sender");
-  return startLoopbackAuth(authUrlTemplate);
+  return prepareLoopbackAuth();
+});
+ipcMain.handle("auth-loopback-wait", async (event, { sessionId, authUrl }) => {
+  if (!isFromMainFrame(event)) throw new Error("Unauthorized IPC sender");
+  return waitLoopbackAuth(sessionId, authUrl);
+});
+ipcMain.handle("auth-loopback-cancel", async (event, sessionId) => {
+  if (!isFromMainFrame(event)) return false;
+  const session = loopbackSessions.get(sessionId);
+  if (session) session.cancel();
+  return true;
 });
 
 app.whenReady().then(createWindow);
@@ -431,8 +476,8 @@ app.on("window-all-closed", () => {
 });
 
 app.on("before-quit", () => {
-  if (activeLoopbackServer) {
-    try { activeLoopbackServer.close(); } catch { /* ignore */ }
+  for (const id of Array.from(loopbackSessions.keys())) {
+    cleanupLoopbackSession(id);
   }
   if (mainWindow) saveWindowState(mainWindow);
 });

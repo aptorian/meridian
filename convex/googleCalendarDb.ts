@@ -1,0 +1,495 @@
+import { v } from "convex/values";
+import { internalMutation, internalQuery } from "./_generated/server";
+import { enumerateDates } from "./calendarTime";
+import {
+  vCalendarEvent,
+  vCalendarInfo,
+  vGoogleAccountStatus,
+  type CalendarEvent,
+} from "./validators";
+
+const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
+
+function compareEvents(a: CalendarEvent, b: CalendarEvent): number {
+  if (a.startMin !== b.startMin) return a.startMin - b.startMin;
+  if (a.endMin !== b.endMin) return a.endMin - b.endMin;
+  if (a.title !== b.title) return a.title.localeCompare(b.title);
+  return a.key.localeCompare(b.key);
+}
+
+export const createOAuthState = internalMutation({
+  args: {
+    nonce: v.string(),
+    userId: v.id("users"),
+    returnUrl: v.string(),
+    timeZone: v.optional(v.string()),
+    referenceDate: v.optional(v.string()),
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const now = Date.now();
+    await ctx.db.insert("oauthStates", {
+      nonce: args.nonce,
+      userId: args.userId,
+      returnUrl: args.returnUrl,
+      expiresAt: now + OAUTH_STATE_TTL_MS,
+      timeZone: args.timeZone,
+      referenceDate: args.referenceDate,
+    });
+    return null;
+  },
+});
+
+export const consumeOAuthState = internalMutation({
+  args: {
+    nonce: v.string(),
+  },
+  returns: v.union(
+    v.null(),
+    v.object({
+      expired: v.literal(true),
+      returnUrl: v.string(),
+    }),
+    v.object({
+      expired: v.literal(false),
+      userId: v.id("users"),
+      returnUrl: v.string(),
+      timeZone: v.optional(v.string()),
+      referenceDate: v.optional(v.string()),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    const doc = await ctx.db
+      .query("oauthStates")
+      .withIndex("by_nonce", (q) => q.eq("nonce", args.nonce))
+      .unique();
+    if (!doc) {
+      return null;
+    }
+    await ctx.db.delete(doc._id);
+    if (doc.expiresAt < Date.now()) {
+      return {
+        expired: true as const,
+        returnUrl: doc.returnUrl,
+      };
+    }
+    return {
+      expired: false as const,
+      userId: doc.userId,
+      returnUrl: doc.returnUrl,
+      timeZone: doc.timeZone,
+      referenceDate: doc.referenceDate,
+    };
+  },
+});
+
+export const getAccountByUserAndSub = internalQuery({
+  args: {
+    userId: v.id("users"),
+    googleSub: v.string(),
+  },
+  returns: v.union(
+    v.null(),
+    v.object({
+      _id: v.id("googleAccounts"),
+      encryptedRefreshToken: v.string(),
+      selectedCalendarIds: v.array(v.string()),
+      initialLookbackDone: v.boolean(),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    const doc = await ctx.db
+      .query("googleAccounts")
+      .withIndex("by_user_sub", (q) =>
+        q.eq("userId", args.userId).eq("googleSub", args.googleSub),
+      )
+      .unique();
+    if (!doc) return null;
+    return {
+      _id: doc._id,
+      encryptedRefreshToken: doc.encryptedRefreshToken,
+      selectedCalendarIds: doc.selectedCalendarIds,
+      initialLookbackDone: doc.initialLookbackDone,
+    };
+  },
+});
+
+export const upsertGoogleAccount = internalMutation({
+  args: {
+    userId: v.id("users"),
+    googleSub: v.string(),
+    email: v.string(),
+    encryptedRefreshToken: v.string(),
+    accessToken: v.string(),
+    accessTokenExpiresAt: v.number(),
+    calendars: v.array(vCalendarInfo),
+  },
+  returns: v.id("googleAccounts"),
+  handler: async (ctx, args) => {
+    const now = Date.now();
+    const existing = await ctx.db
+      .query("googleAccounts")
+      .withIndex("by_user_sub", (q) =>
+        q.eq("userId", args.userId).eq("googleSub", args.googleSub),
+      )
+      .unique();
+
+    const validCalendarIds = new Set(args.calendars.map((c) => c.id));
+    const defaultPrimary =
+      args.calendars.find((c) => c.primary)?.id ?? args.calendars[0]?.id;
+
+    if (existing) {
+      const preservedSelected = existing.selectedCalendarIds.filter((id) =>
+        validCalendarIds.has(id),
+      );
+      const selectedCalendarIds =
+        preservedSelected.length > 0
+          ? preservedSelected
+          : defaultPrimary
+            ? [defaultPrimary]
+            : [];
+
+      await ctx.db.patch(existing._id, {
+        email: args.email,
+        encryptedRefreshToken: args.encryptedRefreshToken,
+        accessToken: args.accessToken,
+        accessTokenExpiresAt: args.accessTokenExpiresAt,
+        calendars: args.calendars,
+        selectedCalendarIds,
+        status: "connected",
+        lastError: undefined,
+        updatedAt: now,
+      });
+      return existing._id;
+    }
+
+    const selectedCalendarIds = defaultPrimary ? [defaultPrimary] : [];
+    return await ctx.db.insert("googleAccounts", {
+      userId: args.userId,
+      googleSub: args.googleSub,
+      email: args.email,
+      encryptedRefreshToken: args.encryptedRefreshToken,
+      accessToken: args.accessToken,
+      accessTokenExpiresAt: args.accessTokenExpiresAt,
+      calendars: args.calendars,
+      selectedCalendarIds,
+      status: "connected",
+      initialLookbackDone: false,
+      lastSyncedAt: undefined,
+      lastError: undefined,
+      updatedAt: now,
+    });
+  },
+});
+
+export const listUserGoogleAccountsInternal = internalQuery({
+  args: {
+    userId: v.id("users"),
+  },
+  returns: v.array(
+    v.object({
+      _id: v.id("googleAccounts"),
+      userId: v.id("users"),
+      googleSub: v.string(),
+      email: v.string(),
+      encryptedRefreshToken: v.string(),
+      accessToken: v.optional(v.string()),
+      accessTokenExpiresAt: v.optional(v.number()),
+      calendars: v.array(vCalendarInfo),
+      selectedCalendarIds: v.array(v.string()),
+      status: vGoogleAccountStatus,
+      initialLookbackDone: v.boolean(),
+      lastSyncedAt: v.optional(v.number()),
+      lastError: v.optional(v.string()),
+      updatedAt: v.number(),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    const docs = await ctx.db
+      .query("googleAccounts")
+      .withIndex("by_user", (q) => q.eq("userId", args.userId))
+      .collect();
+    return docs.map((doc) => ({
+      _id: doc._id,
+      userId: doc.userId,
+      googleSub: doc.googleSub,
+      email: doc.email,
+      encryptedRefreshToken: doc.encryptedRefreshToken,
+      accessToken: doc.accessToken,
+      accessTokenExpiresAt: doc.accessTokenExpiresAt,
+      calendars: doc.calendars,
+      selectedCalendarIds: doc.selectedCalendarIds,
+      status: doc.status,
+      initialLookbackDone: doc.initialLookbackDone,
+      lastSyncedAt: doc.lastSyncedAt,
+      lastError: doc.lastError,
+      updatedAt: doc.updatedAt,
+    }));
+  },
+});
+
+export const getOwnedGoogleAccountInternal = internalQuery({
+  args: {
+    userId: v.id("users"),
+    accountId: v.id("googleAccounts"),
+  },
+  returns: v.union(
+    v.null(),
+    v.object({
+      _id: v.id("googleAccounts"),
+      encryptedRefreshToken: v.string(),
+      accessToken: v.optional(v.string()),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    const doc = await ctx.db.get(args.accountId);
+    if (!doc || doc.userId !== args.userId) {
+      return null;
+    }
+    return {
+      _id: doc._id,
+      encryptedRefreshToken: doc.encryptedRefreshToken,
+      accessToken: doc.accessToken,
+    };
+  },
+});
+
+export const updateAccountTokens = internalMutation({
+  args: {
+    accountId: v.id("googleAccounts"),
+    accessToken: v.string(),
+    accessTokenExpiresAt: v.number(),
+    encryptedRefreshToken: v.optional(v.string()),
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const existing = await ctx.db.get(args.accountId);
+    if (!existing) return null;
+    await ctx.db.patch(args.accountId, {
+      accessToken: args.accessToken,
+      accessTokenExpiresAt: args.accessTokenExpiresAt,
+      ...(args.encryptedRefreshToken
+        ? { encryptedRefreshToken: args.encryptedRefreshToken }
+        : {}),
+      updatedAt: Date.now(),
+    });
+    return null;
+  },
+});
+
+export const updateAccountCalendars = internalMutation({
+  args: {
+    accountId: v.id("googleAccounts"),
+    calendars: v.array(vCalendarInfo),
+  },
+  returns: v.array(v.string()),
+  handler: async (ctx, args) => {
+    const existing = await ctx.db.get(args.accountId);
+    if (!existing) return [];
+    const validIds = new Set(args.calendars.map((c) => c.id));
+    const selectedCalendarIds = existing.selectedCalendarIds.filter((id) =>
+      validIds.has(id),
+    );
+    await ctx.db.patch(args.accountId, {
+      calendars: args.calendars,
+      selectedCalendarIds,
+      updatedAt: Date.now(),
+    });
+    return selectedCalendarIds;
+  },
+});
+
+export const markAccountError = internalMutation({
+  args: {
+    accountId: v.id("googleAccounts"),
+    status: vGoogleAccountStatus,
+    lastError: v.string(),
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const existing = await ctx.db.get(args.accountId);
+    if (!existing) return null;
+    await ctx.db.patch(args.accountId, {
+      status: args.status,
+      lastError: args.lastError,
+      ...(args.status === "reconnect_required"
+        ? { accessToken: undefined, accessTokenExpiresAt: undefined }
+        : {}),
+      updatedAt: Date.now(),
+    });
+    return null;
+  },
+});
+
+/**
+ * Freezes every existing `calendarDays` document strictly before `beforeDate`
+ * and returns the list of dates that are frozen (so sync never re-fetches or
+ * mutates them).
+ */
+export const freezePastCalendarDays = internalMutation({
+  args: {
+    userId: v.id("users"),
+    beforeDate: v.string(),
+  },
+  returns: v.array(v.string()),
+  handler: async (ctx, args) => {
+    const docs = await ctx.db
+      .query("calendarDays")
+      .withIndex("by_user", (q) => q.eq("userId", args.userId))
+      .collect();
+
+    const frozenDates: string[] = [];
+    for (const doc of docs) {
+      if (doc.date < args.beforeDate) {
+        if (!doc.frozen) {
+          await ctx.db.patch(doc._id, { frozen: true });
+        }
+        frozenDates.push(doc.date);
+      } else if (doc.frozen) {
+        frozenDates.push(doc.date);
+      }
+    }
+    return frozenDates;
+  },
+});
+
+/**
+ * Atomically commits freshly synced active-window calendar days (never touching
+ * any `frozen: true` row), inserts missing lookback days as frozen history, and
+ * updates account sync metadata.
+ */
+export const commitCalendarSync = internalMutation({
+  args: {
+    userId: v.id("users"),
+    activeStart: v.string(),
+    activeEnd: v.string(),
+    syncedAccountIds: v.array(v.id("googleAccounts")),
+    preservedAccountIds: v.array(v.id("googleAccounts")),
+    lookbackCompletedAccountIds: v.array(v.id("googleAccounts")),
+    activeEventsByDate: v.record(v.string(), v.array(vCalendarEvent)),
+    lookbackEventsByDate: v.record(v.string(), v.array(vCalendarEvent)),
+  },
+  returns: v.object({
+    updatedActiveDays: v.number(),
+    insertedLookbackDays: v.number(),
+  }),
+  handler: async (ctx, args) => {
+    const now = Date.now();
+    const preservedSet = new Set<string>(args.preservedAccountIds);
+
+    const existingDocs = await ctx.db
+      .query("calendarDays")
+      .withIndex("by_user", (q) => q.eq("userId", args.userId))
+      .collect();
+
+    const existingByDate = new Map(existingDocs.map((doc) => [doc.date, doc]));
+
+    let updatedActiveDays = 0;
+    const activeDates = enumerateDates(args.activeStart, args.activeEnd);
+
+    for (const date of activeDates) {
+      const existing = existingByDate.get(date);
+      // Never modify frozen dates.
+      if (existing?.frozen) {
+        continue;
+      }
+
+      const freshEvents = args.activeEventsByDate[date] ?? [];
+      const keptEvents = existing
+        ? existing.events.filter((ev) => preservedSet.has(ev.accountId))
+        : [];
+
+      const merged = [...freshEvents, ...keptEvents].sort(compareEvents);
+
+      if (existing) {
+        await ctx.db.patch(existing._id, {
+          frozen: false,
+          events: merged,
+          syncedAt: now,
+        });
+        updatedActiveDays += 1;
+      } else if (merged.length > 0) {
+        await ctx.db.insert("calendarDays", {
+          userId: args.userId,
+          date,
+          frozen: false,
+          events: merged,
+          syncedAt: now,
+        });
+        updatedActiveDays += 1;
+      }
+    }
+
+    let insertedLookbackDays = 0;
+    for (const [date, events] of Object.entries(args.lookbackEventsByDate)) {
+      if (date >= args.activeStart) continue;
+      if (events.length === 0) continue;
+      // Never touch any existing (frozen or already-recorded) past date.
+      if (existingByDate.has(date)) continue;
+
+      const sorted = [...events].sort(compareEvents);
+      await ctx.db.insert("calendarDays", {
+        userId: args.userId,
+        date,
+        frozen: true,
+        events: sorted,
+        syncedAt: now,
+      });
+      insertedLookbackDays += 1;
+    }
+
+    const lookbackDoneSet = new Set<string>(args.lookbackCompletedAccountIds);
+    for (const accountId of args.syncedAccountIds) {
+      const account = await ctx.db.get(accountId);
+      if (!account || account.userId !== args.userId) continue;
+      await ctx.db.patch(accountId, {
+        status: "connected",
+        lastSyncedAt: now,
+        lastError: undefined,
+        ...(lookbackDoneSet.has(accountId) ? { initialLookbackDone: true } : {}),
+        updatedAt: now,
+      });
+    }
+
+    return { updatedActiveDays, insertedLookbackDays };
+  },
+});
+
+export const deleteGoogleAccountAndPruneActiveEvents = internalMutation({
+  args: {
+    userId: v.id("users"),
+    accountId: v.id("googleAccounts"),
+  },
+  returns: v.boolean(),
+  handler: async (ctx, args) => {
+    const account = await ctx.db.get(args.accountId);
+    if (!account || account.userId !== args.userId) {
+      return false;
+    }
+
+    await ctx.db.delete(args.accountId);
+
+    const dayDocs = await ctx.db
+      .query("calendarDays")
+      .withIndex("by_user", (q) => q.eq("userId", args.userId))
+      .collect();
+
+    const now = Date.now();
+    for (const doc of dayDocs) {
+      // Preserve frozen history intact!
+      if (doc.frozen) continue;
+
+      const remaining = doc.events.filter(
+        (ev) => ev.accountId !== args.accountId,
+      );
+      if (remaining.length !== doc.events.length) {
+        await ctx.db.patch(doc._id, {
+          events: remaining,
+          syncedAt: now,
+        });
+      }
+    }
+
+    return true;
+  },
+});
