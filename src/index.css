@@ -17,3 +17,103 @@ body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
+
+/* Hover reveals for block controls without imperative DOM style mutations */
+[data-block]:hover [data-hover-show],
+[data-drawer-block]:hover [data-hover-show] {
+  opacity: 1 !important;
+}
+
+[data-hover-show][data-keep-visible="true"] {
+  opacity: 1 !important;
+}
+
+/* Notepad rich-text styles driven by CSS variables from active theme */
+.meridian-notepad[data-placeholder]:empty::before {
+  content: attr(data-placeholder);
+  color: var(--m-note-placeholder, rgba(128, 128, 128, 0.4));
+  pointer-events: none;
+  font-style: italic;
+}
+
+.meridian-notepad ul,
+.meridian-notepad ol {
+  padding-left: 24px;
+}
+
+.meridian-notepad h1 {
+  font-size: 1.5em;
+  font-weight: 600;
+  margin: 8px 0 4px;
+  line-height: 1.3;
+}
+
+.meridian-notepad h2 {
+  font-size: 1.25em;
+  font-weight: 600;
+  margin: 6px 0 4px;
+  line-height: 1.3;
+}
+
+.meridian-notepad h3 {
+  font-size: 1.1em;
+  font-weight: 600;
+  margin: 4px 0 2px;
+  line-height: 1.3;
+}
+
+.meridian-notepad blockquote {
+  border-left: 3px solid currentColor;
+  padding-left: 12px;
+  opacity: 0.8;
+  margin: 4px 0;
+}
+
+.meridian-notepad hr {
+  border: none;
+  border-top: 1px solid var(--m-note-border, rgba(128, 128, 128, 0.15));
+  margin: 8px 0;
+}
+
+.meridian-notepad input[type="checkbox"] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid var(--m-note-placeholder, rgba(128, 128, 128, 0.4));
+  border-radius: 3px;
+  background: transparent;
+  cursor: pointer;
+  vertical-align: middle;
+  margin-right: 6px;
+  position: relative;
+  top: -1px;
+}
+
+.meridian-notepad input[type="checkbox"]:checked {
+  background: var(--m-note-text, currentColor);
+  border-color: var(--m-note-text, currentColor);
+}
+
+.meridian-notepad input[type="checkbox"]:checked::after {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 0;
+  width: 4px;
+  height: 8px;
+  border: solid var(--m-bg-locked, #1a1a1e);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+@keyframes drawerCardSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
