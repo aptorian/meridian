@@ -15,6 +15,7 @@ dist-ssr
 .env.*
 !.env.example
 release/
+convex/_generated/
 
 # Local agent/editor settings
 .claude/settings.local.json
