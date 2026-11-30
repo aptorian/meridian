@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SLOT_MINUTES, isElectron } from "../constants/storage";
 import { computeLaneLayout, getLaneStyle } from "../utils/lanes";
 import { isSafeHttpUrl } from "../utils/sanitize";
 import { formatTime } from "../utils/time";
+import CalendarEventPopover from "./CalendarEventPopover";
 import TagPopover from "./TagPopover";
 
 function getCurrentTimePct(hoursStart, hoursEnd) {
@@ -111,6 +112,49 @@ export default function Timeline({
   } = editing;
   const [timelineEl, setLocalTimelineEl] = useState(null);
   const [timelineWidth, setTimelineWidth] = useState(1000);
+  const [hoveredCalKey, setHoveredCalKey] = useState(null);
+  const [pinnedCalKey, setPinnedCalKey] = useState(null);
+  const calCloseTimerRef = useRef(null);
+
+  const clearCalCloseTimer = useCallback(() => {
+    if (calCloseTimerRef.current !== null) {
+      clearTimeout(calCloseTimerRef.current);
+      calCloseTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleCalHoverClose = useCallback(() => {
+    clearCalCloseTimer();
+    calCloseTimerRef.current = setTimeout(() => {
+      setHoveredCalKey(null);
+      calCloseTimerRef.current = null;
+    }, 140);
+  }, [clearCalCloseTimer]);
+
+  const closeCalPopover = useCallback(() => {
+    clearCalCloseTimer();
+    setHoveredCalKey(null);
+    setPinnedCalKey(null);
+  }, [clearCalCloseTimer]);
+
+  useEffect(() => clearCalCloseTimer, [clearCalCloseTimer]);
+
+  useEffect(() => {
+    if (!pinnedCalKey) return undefined;
+    const handlePointerDown = (e) => {
+      if (e.target.closest?.("[data-cal-popover]") || e.target.closest?.("[data-cal-event]")) return;
+      setPinnedCalKey(null);
+    };
+    const handleKeyDown = (e) => {
+      if (e.key === "Escape") setPinnedCalKey(null);
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [pinnedCalKey]);
 
   const attachTimelineRef = (el) => {
     setTimelineEl(el);
@@ -164,6 +208,15 @@ export default function Timeline({
 
   const blockAttr = compact ? { "data-drawer-block": "true" } : { "data-block": "true" };
   const activePopoverBlock = tagPopoverBlockId ? blocks.find((b) => b.id === tagPopoverBlockId) : null;
+  const effectiveCalKey = isDragging || editingBlockId || tagPopoverBlockId ? null : pinnedCalKey || hoveredCalKey;
+  const activeCalEvent = useMemo(() => {
+    if (!effectiveCalKey) return null;
+    return (
+      visibleCalEvents.find(
+        (ev) => (ev.key || `${ev.accountId || ""}:${ev.calendarId || ""}:${ev.googleEventId}`) === effectiveCalKey
+      ) || null
+    );
+  }, [effectiveCalKey, visibleCalEvents]);
 
   return (
     <div
@@ -245,7 +298,7 @@ export default function Timeline({
           border: isLocked ? "none" : t.timelineBorder,
           cursor: !isLocked ? "pointer" : "default",
           transition: "all 0.5s ease",
-          overflow: tagPopoverBlockId ? "visible" : "hidden",
+          overflow: tagPopoverBlockId || activeCalEvent ? "visible" : "hidden",
           touchAction: isLocked ? "auto" : "none",
         }}
       >
@@ -301,17 +354,66 @@ export default function Timeline({
           const posPct = ((clampedStart - rangeStartMin) / totalMins) * 100;
           const sizePct = ((clampedEnd - clampedStart) / totalMins) * 100;
           const calLane = getLaneStyle(laneLayout, `cal_${evKey}`, isVertical);
-          const color = ev.calendarColor || "#7A9BBF";
+          const accentColor = t.isInk ? "#666666" : ev.calendarColor || "#7A9BBF";
           const hasLink = isSafeHttpUrl(ev.meetingLink);
+          const isActiveCal = effectiveCalKey === evKey;
+          const pixelWidth = (sizePct / 100) * timelineWidth;
+          const isUltraNarrow = !isVertical && !compact && pixelWidth < 34;
+          const isMediumWide = !isVertical && !compact && pixelWidth >= 72;
+          const showTimeRange = (!isVertical && !compact && pixelWidth >= 110) || (isVertical && sizePct >= 7);
+          const showVideoBadge = hasLink && (isVertical || (!compact && pixelWidth >= 34));
+          const titleText = ev.title || "(No title)";
+
+          const baseBg = t.isInk
+            ? isActiveCal
+              ? "rgba(0,0,0,0.085)"
+              : "rgba(0,0,0,0.045)"
+            : theme === "light"
+              ? isActiveCal
+                ? `${accentColor}38`
+                : `${accentColor}26`
+              : isActiveCal
+                ? `${accentColor}30`
+                : `${accentColor}1e`;
+
+          const dashedSide = `1px dashed ${accentColor}66`;
+          const accentStripe = `3px solid ${accentColor}`;
 
           return (
             <div
               key={evKey}
               data-cal-event="true"
-              title={`${ev.title}${ev.calendarName ? ` (${ev.calendarName})` : ""}${hasLink ? " · Click to join meeting" : ""}`}
+              tabIndex={0}
+              role="button"
+              aria-label={`${titleText}, ${formatTime(ev.startMin)} to ${formatTime(ev.endMin)}${ev.calendarName ? `, ${ev.calendarName}` : ""}`}
+              onMouseEnter={() => {
+                clearCalCloseTimer();
+                setHoveredCalKey(evKey);
+              }}
+              onMouseLeave={scheduleCalHoverClose}
+              onFocus={() => {
+                clearCalCloseTimer();
+                setHoveredCalKey(evKey);
+              }}
+              onBlur={scheduleCalHoverClose}
+              onPointerDown={(e) => e.stopPropagation()}
               onClick={(e) => {
                 e.stopPropagation();
+                clearCalCloseTimer();
+                setPinnedCalKey((prev) => (prev === evKey ? null : evKey));
+              }}
+              onDoubleClick={(e) => {
+                e.stopPropagation();
                 if (hasLink) openMeetingLink(ev.meetingLink);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setPinnedCalKey((prev) => (prev === evKey ? null : evKey));
+                } else if (e.key === "Escape") {
+                  closeCalPopover();
+                }
               }}
               style={{
                 position: "absolute",
@@ -319,43 +421,105 @@ export default function Timeline({
                   ? { top: `${posPct}%`, height: `${sizePct}%`, left: "4px", right: "4px" }
                   : { left: `${posPct}%`, width: `${sizePct}%`, top: "4px", bottom: "4px" }),
                 ...calLane,
-                background: `${color}28`,
-                border: `1px dashed ${color}85`,
+                background: baseBg,
+                borderTop: isVertical ? accentStripe : dashedSide,
+                borderLeft: isVertical ? dashedSide : accentStripe,
+                borderRight: dashedSide,
+                borderBottom: dashedSide,
                 borderRadius: "6px",
                 display: "flex",
-                alignItems: "center",
+                flexDirection: "column",
+                alignItems: isUltraNarrow ? "center" : "flex-start",
                 justifyContent: "center",
-                zIndex: 1,
-                cursor: hasLink ? "pointer" : "default",
+                padding: isUltraNarrow
+                  ? "4px 1px"
+                  : compact
+                    ? "2px 5px"
+                    : isMediumWide
+                      ? "5px 8px 5px 7px"
+                      : "4px 5px 4px 6px",
+                zIndex: isActiveCal ? 12 : 1,
+                cursor: "pointer",
                 overflow: "hidden",
+                boxSizing: "border-box",
+                outline: "none",
+                transition: "background 0.15s ease",
               }}
             >
-              <div style={{ display: "flex", alignItems: "center", gap: "4px", padding: "0 6px", overflow: "hidden" }}>
-                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" style={{ flexShrink: 0 }}>
-                  <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
-                  <line x1="16" y1="2" x2="16" y2="6" />
-                  <line x1="8" y1="2" x2="8" y2="6" />
-                  <line x1="3" y1="10" x2="21" y2="10" />
-                </svg>
+              <span
+                style={
+                  isUltraNarrow
+                    ? {
+                        fontSize: "9.5px",
+                        fontFamily: "'Outfit', sans-serif",
+                        fontWeight: 500,
+                        color: t.blockLabelText,
+                        writingMode: "vertical-rl",
+                        textOrientation: "mixed",
+                        whiteSpace: "nowrap",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        maxHeight: "100%",
+                        lineHeight: 1.1,
+                      }
+                    : {
+                        fontSize: compact ? "10px" : isMediumWide ? "11.5px" : "10px",
+                        fontFamily: "'Outfit', sans-serif",
+                        fontWeight: 500,
+                        color: t.blockLabelText,
+                        lineHeight: 1.18,
+                        display: "-webkit-box",
+                        WebkitLineClamp: compact ? 2 : isMediumWide ? 2 : 3,
+                        WebkitBoxOrient: "vertical",
+                        overflow: "hidden",
+                        wordBreak: "break-word",
+                        paddingRight: showVideoBadge ? "13px" : 0,
+                        maxWidth: "100%",
+                      }
+                }
+              >
+                {titleText}
+              </span>
+              {showTimeRange && (
                 <span
                   style={{
-                    fontSize: "10px",
+                    marginTop: "2px",
+                    fontSize: "9px",
                     fontFamily: "'DM Sans', sans-serif",
-                    color,
+                    color: t.timeRangeText,
                     whiteSpace: "nowrap",
                     overflow: "hidden",
                     textOverflow: "ellipsis",
+                    maxWidth: "100%",
                   }}
                 >
-                  {ev.title}
+                  {formatTime(ev.startMin)} – {formatTime(ev.endMin)}
                 </span>
-                {hasLink && (
-                  <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" style={{ flexShrink: 0 }}>
+              )}
+              {showVideoBadge && (
+                <span
+                  title="Join meeting"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openMeetingLink(ev.meetingLink);
+                  }}
+                  style={{
+                    position: "absolute",
+                    top: "4px",
+                    right: "4px",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    color: accentColor,
+                    opacity: 0.9,
+                  }}
+                >
+                  <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
                     <polygon points="23 7 16 12 23 17 23 7" />
                     <rect x="1" y="5" width="15" height="14" rx="2" ry="2" />
                   </svg>
-                )}
-              </div>
+                </span>
+              )}
             </div>
           );
         })}
@@ -706,6 +870,22 @@ export default function Timeline({
             hoursEnd={hoursEnd}
             isVertical={isVertical}
             onAssignTag={assignBlockTag}
+          />
+        )}
+
+        {/* Google Calendar event hover/click detail popover */}
+        {activeCalEvent && (
+          <CalendarEventPopover
+            event={activeCalEvent}
+            hoursStart={hoursStart}
+            hoursEnd={hoursEnd}
+            isVertical={isVertical}
+            theme={theme}
+            t={t}
+            onOpenMeetingLink={openMeetingLink}
+            onMouseEnter={clearCalCloseTimer}
+            onMouseLeave={scheduleCalHoverClose}
+            onClose={closeCalPopover}
           />
         )}
 

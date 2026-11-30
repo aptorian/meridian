@@ -25,7 +25,7 @@ function UpcomingMiniBar({ blocks, calendarEvents = [], hoursStart, hoursEnd, ac
         if (end <= start) return null;
         const left = ((start - rangeStartMin) / totalMins) * 100;
         const width = ((end - start) / totalMins) * 100;
-        const color = ev.calendarColor || "#7A9BBF";
+        const color = isInk ? "#666666" : ev.calendarColor || "#7A9BBF";
         return (
           <div
             key={ev.key || ev.googleEventId || i}
@@ -36,8 +36,12 @@ function UpcomingMiniBar({ blocks, calendarEvents = [], hoursStart, hoursEnd, ac
               top: 3,
               bottom: 3,
               borderRadius: 3,
-              background: `${color}35`,
-              border: `1px dashed ${color}80`,
+              background: isInk ? "rgba(0,0,0,0.06)" : `${color}30`,
+              borderTop: `1px dashed ${color}75`,
+              borderRight: `1px dashed ${color}75`,
+              borderBottom: `1px dashed ${color}75`,
+              borderLeft: `2px solid ${color}`,
+              boxSizing: "border-box",
             }}
           />
         );
