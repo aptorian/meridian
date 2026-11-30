@@ -445,16 +445,18 @@ export const markAccountError = internalMutation({
     lastError: v.string(),
     syncStartedAt: v.number(),
   },
-  returns: v.null(),
+  returns: v.boolean(),
   handler: async (ctx, args) => {
     const existing = await ctx.db.get(args.accountId);
-    if (!existing) return null;
-    // Do not let an older in-flight sync overwrite a newer reconnect or sync.
+    if (!existing) return false;
+    // Do not let an older in-flight sync overwrite a newer reconnect or sync,
+    // and never let a transient error revert `reconnect_required` back to `connected`.
     if (
       (existing.selectionUpdatedAt ?? 0) > args.syncStartedAt ||
-      (existing.lastSyncStartedAt ?? 0) > args.syncStartedAt
+      (existing.lastSyncStartedAt ?? 0) > args.syncStartedAt ||
+      (existing.status === "reconnect_required" && args.status === "connected")
     ) {
-      return null;
+      return false;
     }
     await ctx.db.patch(args.accountId, {
       status: args.status,
@@ -471,7 +473,7 @@ export const markAccountError = internalMutation({
         : {}),
       updatedAt: Date.now(),
     });
-    return null;
+    return true;
   },
 });
 

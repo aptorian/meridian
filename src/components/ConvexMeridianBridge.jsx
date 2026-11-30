@@ -103,7 +103,7 @@ function readLocalMigrationSnapshot() {
       endMin: b.endMin,
       colorIndex: b.colorIndex,
       tagId: b.tagId ?? null,
-      updatedAt: b.updatedAt || Date.now(),
+      updatedAt: typeof b.updatedAt === "number" && Number.isFinite(b.updatedAt) ? b.updatedAt : 0,
     }));
   }
 

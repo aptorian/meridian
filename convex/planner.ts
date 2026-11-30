@@ -44,7 +44,7 @@ function assertValidDateKey(date: string): void {
   }
 }
 
-function sanitizeBlocks(blocks: Block[]): Block[] {
+function sanitizeBlocks(blocks: Block[], defaultUpdatedAt = Date.now()): Block[] {
   const cleaned: Block[] = [];
   for (const block of blocks) {
     const startMin = Math.max(0, Math.min(1440, Math.round(block.startMin)));
@@ -59,7 +59,7 @@ function sanitizeBlocks(blocks: Block[]): Block[] {
       endMin,
       colorIndex: Number.isFinite(block.colorIndex) ? Math.floor(block.colorIndex) : 0,
       tagId: block.tagId ?? null,
-      updatedAt: Number.isFinite(block.updatedAt) ? block.updatedAt : Date.now(),
+      updatedAt: Number.isFinite(block.updatedAt) ? block.updatedAt : defaultUpdatedAt,
     });
   }
   return cleaned;
@@ -553,7 +553,9 @@ export const importLocalSnapshot = mutation({
     if (args.blocksByDate) {
       for (const [date, blocks] of Object.entries(args.blocksByDate)) {
         if (!DATE_RE.test(date)) continue;
-        const cleaned = sanitizeBlocks(blocks);
+        // Default missing/legacy timestamps to 0 during import so legacy blocks
+        // never overwrite newer cloud edits via last-write-wins.
+        const cleaned = sanitizeBlocks(blocks, 0);
         if (cleaned.length === 0) continue;
 
         const existingDay = await ctx.db

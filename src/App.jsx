@@ -314,13 +314,18 @@ function MeridianApp({ cloud }) {
         Promise.resolve(cloud.persistBlockChange(dateStr, nextDay, effectiveChange)).then((ok) => {
           if (ok === false) {
             setDraftBlocksByDate((prev) => {
-              if (!prev[dateStr] || prev[dateStr].version !== version) return prev;
-              return { ...prev, [dateStr]: { ...prev[dateStr], hasFailedSave: true } };
+              const cur = prev[dateStr];
+              if (!cur || cur.ownerId !== currentOwnerId) return prev;
+              // Mark failed regardless of version so an overlapping save on the
+              // same day cannot silently drop this failed edit.
+              return { ...prev, [dateStr]: { ...cur, hasFailedSave: true } };
             });
             return;
           }
           setDraftBlocksByDate((prev) => {
-            if (!prev[dateStr] || prev[dateStr].version !== version) return prev;
+            const cur = prev[dateStr];
+            if (!cur || cur.version !== version) return prev;
+            if (cur.hasFailedSave && effectiveChange !== null) return prev;
             const copy = { ...prev };
             delete copy[dateStr];
             return copy;
@@ -722,5 +727,5 @@ export default function App({ backendConfigured = false }) {
   if (!backendConfigured) {
     return <MeridianApp cloud={OFFLINE_CLOUD} />;
   }
-  return <ConvexMeridianBridge renderApp={(cloud) => <MeridianApp cloud={cloud} />} />;
+  return <ConvexMeridianBridge renderApp={(cloud) => <MeridianApp key={cloud.user?.id || "anon"} cloud={cloud} />} />;
 }

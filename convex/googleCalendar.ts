@@ -440,6 +440,10 @@ type AccountSyncOutcome =
       kind: "transient_error";
       accountId: Id<"googleAccounts">;
       error: string;
+    }
+  | {
+      kind: "stale_ignored";
+      accountId: Id<"googleAccounts">;
     };
 
 async function syncSingleAccount(
@@ -573,12 +577,18 @@ async function syncSingleAccount(
     };
   } catch (err) {
     if (err instanceof ReconnectRequiredError) {
-      await ctx.runMutation(internal.googleCalendarDb.markAccountError, {
-        accountId: account._id,
-        status: "reconnect_required",
-        lastError: err.message,
-        syncStartedAt: params.syncStartedAt,
-      });
+      const applied = await ctx.runMutation(
+        internal.googleCalendarDb.markAccountError,
+        {
+          accountId: account._id,
+          status: "reconnect_required",
+          lastError: err.message,
+          syncStartedAt: params.syncStartedAt,
+        },
+      );
+      if (!applied) {
+        return { kind: "stale_ignored", accountId: account._id };
+      }
       return {
         kind: "reconnect_required",
         accountId: account._id,
@@ -587,12 +597,18 @@ async function syncSingleAccount(
     }
     const message =
       err instanceof Error ? err.message : "Failed to sync Google Calendar.";
-    await ctx.runMutation(internal.googleCalendarDb.markAccountError, {
-      accountId: account._id,
-      status: "connected",
-      lastError: message,
-      syncStartedAt: params.syncStartedAt,
-    });
+    const applied = await ctx.runMutation(
+      internal.googleCalendarDb.markAccountError,
+      {
+        accountId: account._id,
+        status: "connected",
+        lastError: message,
+        syncStartedAt: params.syncStartedAt,
+      },
+    );
+    if (!applied) {
+      return { kind: "stale_ignored", accountId: account._id };
+    }
     return {
       kind: "transient_error",
       accountId: account._id,
@@ -692,7 +708,7 @@ async function runSyncRollingWindow(
       }
     } else if (outcome.kind === "reconnect_required") {
       reconnectRequiredAccounts += 1;
-    } else {
+    } else if (outcome.kind === "transient_error") {
       // Transient failure: leave that account's previously cached active-window events untouched.
       failedAccounts += 1;
     }

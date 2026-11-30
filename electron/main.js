@@ -201,12 +201,14 @@ function prepareLoopbackAuth() {
     let settled = false;
     let bufferedResult = null;
 
-    const deliver = (payload) => {
+    const deliver = (payload, discardIfUnattached = false) => {
       if (settled) return;
       settled = true;
       if (resolveResult) {
         cleanupLoopbackSession(sessionId);
         resolveResult(payload);
+      } else if (discardIfUnattached) {
+        cleanupLoopbackSession(sessionId);
       } else {
         bufferedResult = payload;
         const current = loopbackSessions.get(sessionId);
@@ -287,7 +289,7 @@ function prepareLoopbackAuth() {
       }
       const redirectUri = `http://127.0.0.1:${addr.port}/callback`;
       const timeoutId = setTimeout(() => {
-        deliver({ ok: false, cancelled: true, error: "Sign-in timed out", params: {} });
+        deliver({ ok: false, cancelled: true, error: "Sign-in timed out", params: {} }, true);
       }, 3 * 60 * 1000);
 
       loopbackSessions.set(sessionId, {
@@ -303,8 +305,8 @@ function prepareLoopbackAuth() {
             resolveResult = cb;
           }
         },
-        cancel: () => deliver({ ok: false, cancelled: true, error: "Cancelled", params: {} }),
-        fail: (err) => deliver({ ok: false, error: err?.message || "Could not open system browser", params: {} }),
+        cancel: () => deliver({ ok: false, cancelled: true, error: "Cancelled", params: {} }, true),
+        fail: (err) => deliver({ ok: false, error: err?.message || "Could not open system browser", params: {} }, true),
       });
 
       resolve({ sessionId, redirectUri });
