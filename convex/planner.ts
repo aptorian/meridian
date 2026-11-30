@@ -571,12 +571,27 @@ export const importLocalSnapshot = mutation({
           });
           importedDatesCount += 1;
         } else {
-          // Merge offline/other-device blocks by ID without overwriting cloud blocks
-          const existingIds = new Set(existingDay.blocks.map((b) => b.id));
-          const additions = cleaned.filter((b) => !existingIds.has(b.id));
-          if (additions.length > 0) {
+          // Merge offline/other-device blocks by ID: add missing IDs and take
+          // newer offline edits on matching IDs (last-write-wins by updatedAt).
+          const existingById = new Map(existingDay.blocks.map((b) => [b.id, b]));
+          let changed = false;
+          const merged = existingDay.blocks.map((cloudBlock) => {
+            const localMatch = cleaned.find((b) => b.id === cloudBlock.id);
+            if (localMatch && localMatch.updatedAt > cloudBlock.updatedAt) {
+              changed = true;
+              return localMatch;
+            }
+            return cloudBlock;
+          });
+          for (const localBlock of cleaned) {
+            if (!existingById.has(localBlock.id)) {
+              merged.push(localBlock);
+              changed = true;
+            }
+          }
+          if (changed) {
             await ctx.db.patch(existingDay._id, {
-              blocks: [...existingDay.blocks, ...additions],
+              blocks: merged,
               updatedAt: now,
             });
             importedDatesCount += 1;

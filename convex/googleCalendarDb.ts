@@ -443,16 +443,31 @@ export const markAccountError = internalMutation({
     accountId: v.id("googleAccounts"),
     status: vGoogleAccountStatus,
     lastError: v.string(),
+    syncStartedAt: v.number(),
   },
   returns: v.null(),
   handler: async (ctx, args) => {
     const existing = await ctx.db.get(args.accountId);
     if (!existing) return null;
+    // Do not let an older in-flight sync overwrite a newer reconnect or sync.
+    if (
+      (existing.selectionUpdatedAt ?? 0) > args.syncStartedAt ||
+      (existing.lastSyncStartedAt ?? 0) > args.syncStartedAt
+    ) {
+      return null;
+    }
     await ctx.db.patch(args.accountId, {
       status: args.status,
       lastError: args.lastError,
       ...(args.status === "reconnect_required"
-        ? { accessToken: undefined, accessTokenExpiresAt: undefined }
+        ? {
+            accessToken: undefined,
+            accessTokenExpiresAt: undefined,
+            lastSyncStartedAt: Math.max(
+              existing.lastSyncStartedAt ?? 0,
+              args.syncStartedAt,
+            ),
+          }
         : {}),
       updatedAt: Date.now(),
     });
@@ -538,7 +553,7 @@ export const commitCalendarSync = internalMutation({
     const effectiveSyncedAccountSet = new Set<string>();
     for (const entry of args.syncedAccounts) {
       const acc = liveAccountMap.get(entry.accountId);
-      if (!acc) continue;
+      if (!acc || acc.status !== "connected") continue;
       // Use monotonic sync start time (not finish time!) and exact selectionVersion
       // so a newer overlapping sync never loses to an older sync that finished later.
       const supersededByNewerSync =

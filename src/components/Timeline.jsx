@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SLOT_MINUTES, isElectron } from "../constants/storage";
 import { computeLaneLayout, getLaneStyle } from "../utils/lanes";
 import { isSafeHttpUrl } from "../utils/sanitize";
@@ -381,152 +381,170 @@ export default function Timeline({
           const accentStripe = `3px solid ${accentColor}`;
 
           return (
-            <div
-              key={evKey}
-              data-cal-event="true"
-              tabIndex={0}
-              role="button"
-              aria-label={`${titleText}, ${formatTime(ev.startMin)} to ${formatTime(ev.endMin)}${ev.calendarName ? `, ${ev.calendarName}` : ""}`}
-              onMouseEnter={() => {
-                clearCalCloseTimer();
-                setHoveredCalKey(evKey);
-              }}
-              onMouseLeave={scheduleCalHoverClose}
-              onFocus={() => {
-                clearCalCloseTimer();
-                setHoveredCalKey(evKey);
-                setFocusedCalKey(evKey);
-              }}
-              onBlur={() => {
-                setFocusedCalKey((prev) => (prev === evKey ? null : prev));
-                scheduleCalHoverClose();
-              }}
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                clearCalCloseTimer();
-                setPinnedCalKey((prev) => (prev === evKey ? null : evKey));
-              }}
-              onDoubleClick={(e) => {
-                e.stopPropagation();
-                if (hasLink) openMeetingLink(ev.meetingLink);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") {
-                  e.preventDefault();
+            <Fragment key={evKey}>
+              <div
+                data-cal-event="true"
+                tabIndex={0}
+                role="button"
+                aria-label={`${titleText}, ${formatTime(ev.startMin)} to ${formatTime(ev.endMin)}${ev.calendarName ? `, ${ev.calendarName}` : ""}`}
+                onMouseEnter={() => {
+                  clearCalCloseTimer();
+                  setHoveredCalKey(evKey);
+                }}
+                onMouseLeave={scheduleCalHoverClose}
+                onFocus={() => {
+                  clearCalCloseTimer();
+                  setHoveredCalKey(evKey);
+                  setFocusedCalKey(evKey);
+                }}
+                onBlur={() => {
+                  setFocusedCalKey((prev) => (prev === evKey ? null : prev));
+                  scheduleCalHoverClose();
+                }}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
                   e.stopPropagation();
+                  clearCalCloseTimer();
                   setPinnedCalKey((prev) => (prev === evKey ? null : evKey));
-                } else if (e.key === "Escape") {
-                  closeCalPopover();
-                }
-              }}
-              style={{
-                position: "absolute",
-                ...(isVertical
-                  ? { top: `${posPct}%`, height: `${sizePct}%`, left: "4px", right: "4px" }
-                  : { left: `${posPct}%`, width: `${sizePct}%`, top: "4px", bottom: "4px" }),
-                ...calLane,
-                background: baseBg,
-                borderTop: isVertical ? accentStripe : dashedSide,
-                borderLeft: isVertical ? dashedSide : accentStripe,
-                borderRight: dashedSide,
-                borderBottom: dashedSide,
-                borderRadius: "6px",
-                display: "flex",
-                flexDirection: "column",
-                alignItems: isUltraNarrow ? "center" : "flex-start",
-                justifyContent: "center",
-                padding: isUltraNarrow
-                  ? "4px 1px"
-                  : compact
-                    ? "2px 5px"
-                    : isMediumWide
-                      ? "5px 8px 5px 7px"
-                      : "4px 5px 4px 6px",
-                zIndex: isActiveCal ? 12 : 1,
-                cursor: "pointer",
-                overflow: "hidden",
-                boxSizing: "border-box",
-                outline: "none",
-                boxShadow: focusedCalKey === evKey ? `0 0 0 2px ${accentColor}` : "none",
-                transition: "background 0.15s ease, box-shadow 0.15s ease",
-              }}
-            >
-              <span
-                style={
-                  isUltraNarrow
-                    ? {
-                        fontSize: "9.5px",
-                        fontFamily: "'Outfit', sans-serif",
-                        fontWeight: 500,
-                        color: t.blockLabelText,
-                        writingMode: "vertical-rl",
-                        textOrientation: "mixed",
-                        whiteSpace: "nowrap",
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        maxHeight: "100%",
-                        lineHeight: 1.1,
-                      }
-                    : {
-                        fontSize: compact ? "10px" : isMediumWide ? "11.5px" : "10px",
-                        fontFamily: "'Outfit', sans-serif",
-                        fontWeight: 500,
-                        color: t.blockLabelText,
-                        lineHeight: 1.18,
-                        display: "-webkit-box",
-                        WebkitLineClamp: compact ? 2 : isMediumWide ? 2 : 3,
-                        WebkitBoxOrient: "vertical",
-                        overflow: "hidden",
-                        wordBreak: "break-word",
-                        paddingRight: showVideoBadge ? "13px" : 0,
-                        maxWidth: "100%",
-                      }
-                }
-              >
-                {titleText}
-              </span>
-              {showTimeRange && (
-                <span
-                  style={{
-                    marginTop: "2px",
-                    fontSize: "9px",
-                    fontFamily: "'DM Sans', sans-serif",
-                    color: t.timeRangeText,
-                    whiteSpace: "nowrap",
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    maxWidth: "100%",
-                  }}
-                >
-                  {formatTime(ev.startMin)} – {formatTime(ev.endMin)}
-                </span>
-              )}
-              {showVideoBadge && (
-                <span
-                  title="Join meeting"
-                  onClick={(e) => {
+                }}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  if (hasLink) openMeetingLink(ev.meetingLink);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
                     e.stopPropagation();
-                    openMeetingLink(ev.meetingLink);
-                  }}
-                  style={{
-                    position: "absolute",
-                    top: "4px",
-                    right: "4px",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    color: accentColor,
-                    opacity: 0.9,
-                  }}
+                    setPinnedCalKey((prev) => (prev === evKey ? null : evKey));
+                  } else if (e.key === "Escape") {
+                    closeCalPopover();
+                  }
+                }}
+                style={{
+                  position: "absolute",
+                  ...(isVertical
+                    ? { top: `${posPct}%`, height: `${sizePct}%`, left: "4px", right: "4px" }
+                    : { left: `${posPct}%`, width: `${sizePct}%`, top: "4px", bottom: "4px" }),
+                  ...calLane,
+                  background: baseBg,
+                  borderTop: isVertical ? accentStripe : dashedSide,
+                  borderLeft: isVertical ? dashedSide : accentStripe,
+                  borderRight: dashedSide,
+                  borderBottom: dashedSide,
+                  borderRadius: "6px",
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: isUltraNarrow ? "center" : "flex-start",
+                  justifyContent: "center",
+                  padding: isUltraNarrow
+                    ? "4px 1px"
+                    : compact
+                      ? "2px 5px"
+                      : isMediumWide
+                        ? "5px 8px 5px 7px"
+                        : "4px 5px 4px 6px",
+                  zIndex: isActiveCal ? 12 : 1,
+                  cursor: "pointer",
+                  overflow: "hidden",
+                  boxSizing: "border-box",
+                  outline: "none",
+                  boxShadow: focusedCalKey === evKey ? `0 0 0 2px ${accentColor}` : "none",
+                  transition: "background 0.15s ease, box-shadow 0.15s ease",
+                }}
+              >
+                <span
+                  style={
+                    isUltraNarrow
+                      ? {
+                          fontSize: "9.5px",
+                          fontFamily: "'Outfit', sans-serif",
+                          fontWeight: 500,
+                          color: t.blockLabelText,
+                          writingMode: "vertical-rl",
+                          textOrientation: "mixed",
+                          whiteSpace: "nowrap",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          maxHeight: "100%",
+                          lineHeight: 1.1,
+                        }
+                      : {
+                          fontSize: compact ? "10px" : isMediumWide ? "11.5px" : "10px",
+                          fontFamily: "'Outfit', sans-serif",
+                          fontWeight: 500,
+                          color: t.blockLabelText,
+                          lineHeight: 1.18,
+                          display: "-webkit-box",
+                          WebkitLineClamp: compact ? 2 : isMediumWide ? 2 : 3,
+                          WebkitBoxOrient: "vertical",
+                          overflow: "hidden",
+                          wordBreak: "break-word",
+                          paddingRight: showVideoBadge ? "13px" : 0,
+                          maxWidth: "100%",
+                        }
+                  }
                 >
-                  <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-                    <polygon points="23 7 16 12 23 17 23 7" />
-                    <rect x="1" y="5" width="15" height="14" rx="2" ry="2" />
-                  </svg>
+                  {titleText}
                 </span>
+                {showTimeRange && (
+                  <span
+                    style={{
+                      marginTop: "2px",
+                      fontSize: "9px",
+                      fontFamily: "'DM Sans', sans-serif",
+                      color: t.timeRangeText,
+                      whiteSpace: "nowrap",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      maxWidth: "100%",
+                    }}
+                  >
+                    {formatTime(ev.startMin)} – {formatTime(ev.endMin)}
+                  </span>
+                )}
+                {showVideoBadge && (
+                  <span
+                    title="Join meeting"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openMeetingLink(ev.meetingLink);
+                    }}
+                    style={{
+                      position: "absolute",
+                      top: "4px",
+                      right: "4px",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      color: accentColor,
+                      opacity: 0.9,
+                    }}
+                  >
+                    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                      <polygon points="23 7 16 12 23 17 23 7" />
+                      <rect x="1" y="5" width="15" height="14" rx="2" ry="2" />
+                    </svg>
+                  </span>
+                )}
+              </div>
+              {isActiveCal && (
+                <CalendarEventPopover
+                  event={ev}
+                  hoursStart={hoursStart}
+                  hoursEnd={hoursEnd}
+                  isVertical={isVertical}
+                  compact={compact}
+                  theme={theme}
+                  t={t}
+                  onOpenMeetingLink={openMeetingLink}
+                  onMouseEnter={clearCalCloseTimer}
+                  onMouseLeave={scheduleCalHoverClose}
+                  onFocus={clearCalCloseTimer}
+                  onBlur={scheduleCalHoverClose}
+                  onClose={closeCalPopover}
+                />
               )}
-            </div>
+            </Fragment>
           );
         })}
 
@@ -876,25 +894,6 @@ export default function Timeline({
             hoursEnd={hoursEnd}
             isVertical={isVertical}
             onAssignTag={assignBlockTag}
-          />
-        )}
-
-        {/* Google Calendar event hover/click detail popover */}
-        {activeCalEvent && (
-          <CalendarEventPopover
-            event={activeCalEvent}
-            hoursStart={hoursStart}
-            hoursEnd={hoursEnd}
-            isVertical={isVertical}
-            compact={compact}
-            theme={theme}
-            t={t}
-            onOpenMeetingLink={openMeetingLink}
-            onMouseEnter={clearCalCloseTimer}
-            onMouseLeave={scheduleCalHoverClose}
-            onFocus={clearCalCloseTimer}
-            onBlur={scheduleCalHoverClose}
-            onClose={closeCalPopover}
           />
         )}
 

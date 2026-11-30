@@ -446,6 +446,7 @@ async function syncSingleAccount(
   ctx: ActionCtx,
   account: GoogleAccountInternal,
   params: {
+    syncStartedAt: number;
     timeZone: string;
     activeStart: string;
     activeEnd: string;
@@ -576,6 +577,7 @@ async function syncSingleAccount(
         accountId: account._id,
         status: "reconnect_required",
         lastError: err.message,
+        syncStartedAt: params.syncStartedAt,
       });
       return {
         kind: "reconnect_required",
@@ -589,6 +591,7 @@ async function syncSingleAccount(
       accountId: account._id,
       status: "connected",
       lastError: message,
+      syncStartedAt: params.syncStartedAt,
     });
     return {
       kind: "transient_error",
@@ -649,6 +652,7 @@ async function runSyncRollingWindow(
   const outcomes = await Promise.all(
     connectedAccounts.map((account) =>
       syncSingleAccount(ctx, account, {
+        syncStartedAt,
         timeZone: canonicalTimeZone,
         activeStart,
         activeEnd,

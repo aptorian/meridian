@@ -402,6 +402,7 @@ export default function UpcomingDrawer({
                         border: "none",
                         background: "transparent",
                         padding: 0,
+                        fontFamily: "inherit",
                         textAlign: "left",
                         display: "flex",
                         alignItems: "center",
@@ -457,15 +458,23 @@ export default function UpcomingDrawer({
 
                     {/* Collapsed mini bar */}
                     {!expanded && !isEmpty && (
-                      <UpcomingMiniBar
-                        blocks={day.blocks}
-                        calendarEvents={day.calendarEvents}
-                        hoursStart={hoursStart}
-                        hoursEnd={hoursEnd}
-                        activeColors={activeColors}
-                        isInk={t.isInk}
-                        t={t}
-                      />
+                      <div
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setExpandedIndex(i);
+                        }}
+                        style={{ cursor: "pointer" }}
+                      >
+                        <UpcomingMiniBar
+                          blocks={day.blocks}
+                          calendarEvents={day.calendarEvents}
+                          hoursStart={hoursStart}
+                          hoursEnd={hoursEnd}
+                          activeColors={activeColors}
+                          isInk={t.isInk}
+                          t={t}
+                        />
+                      </div>
                     )}
 
                     {/* Expanded interactive timeline */}

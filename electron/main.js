@@ -209,7 +209,9 @@ function prepareLoopbackAuth() {
         resolveResult(payload);
       } else {
         bufferedResult = payload;
-        cleanupLoopbackSession(sessionId);
+        const current = loopbackSessions.get(sessionId);
+        if (current?.timeoutId) clearTimeout(current.timeoutId);
+        try { server.close(); } catch { /* ignore */ }
       }
     };
 

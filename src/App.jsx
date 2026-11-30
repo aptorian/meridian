@@ -113,8 +113,8 @@ function MeridianApp({ cloud }) {
       ? remoteSettings.quoteCategories
       : localQuoteCategories;
   const tags = useMemo(
-    () => (Array.isArray(remoteSettings?.tags) ? remoteSettings.tags : localTags),
-    [localTags, remoteSettings]
+    () => (isCloudActive ? (Array.isArray(remoteSettings?.tags) ? remoteSettings.tags : []) : localTags),
+    [isCloudActive, localTags, remoteSettings]
   );
 
   const currentOwnerId = cloud.user?.id || null;
@@ -256,10 +256,14 @@ function MeridianApp({ cloud }) {
 
   // Unified date-scoped block update (versioned drafts survive import handoffs & never get cleared by stale saves)
   const blocksByDateRef = useRef(blocksByDate);
+  const draftBlocksByDateRef = useRef(draftBlocksByDate);
   const draftVersionRef = useRef(0);
   useEffect(() => {
     blocksByDateRef.current = blocksByDate;
   }, [blocksByDate]);
+  useEffect(() => {
+    draftBlocksByDateRef.current = draftBlocksByDate;
+  }, [draftBlocksByDate]);
 
   const setDateBlocks = useCallback(
     (dateStr, updaterOrBlocks, shouldPersist = false, change = null) => {
@@ -269,11 +273,20 @@ function MeridianApp({ cloud }) {
         return;
       }
       const version = ++draftVersionRef.current;
+      const existingDraft = draftBlocksByDateRef.current[dateStr];
+      const priorFailedOnSameOwner = Boolean(
+        existingDraft && existingDraft.ownerId === currentOwnerId && existingDraft.hasFailedSave
+      );
 
       if (!shouldPersist) {
         setDraftBlocksByDate((prev) => ({
           ...prev,
-          [dateStr]: { ownerId: currentOwnerId, version, blocks: nextDay },
+          [dateStr]: {
+            ownerId: currentOwnerId,
+            version,
+            blocks: nextDay,
+            hasFailedSave: priorFailedOnSameOwner,
+          },
         }));
         if (!isCloudActive) {
           setLocalBlocksByDate((prev) => ({ ...prev, [dateStr]: nextDay }));
@@ -286,13 +299,26 @@ function MeridianApp({ cloud }) {
       setLocalBlocksByDate(nextAll);
 
       if (cloud.user) {
+        // If an earlier save on this day failed, send the full day array so
+        // previously failed edits are persisted together with this save.
+        const effectiveChange = priorFailedOnSameOwner ? null : change;
         setDraftBlocksByDate((prev) => ({
           ...prev,
-          [dateStr]: { ownerId: currentOwnerId, version, blocks: nextDay },
+          [dateStr]: {
+            ownerId: currentOwnerId,
+            version,
+            blocks: nextDay,
+            hasFailedSave: priorFailedOnSameOwner,
+          },
         }));
-        Promise.resolve(cloud.persistBlockChange(dateStr, nextDay, change)).then((ok) => {
-          // Only clear optimistic draft if cloud save succeeded; preserve failed edits locally
-          if (ok === false) return;
+        Promise.resolve(cloud.persistBlockChange(dateStr, nextDay, effectiveChange)).then((ok) => {
+          if (ok === false) {
+            setDraftBlocksByDate((prev) => {
+              if (!prev[dateStr] || prev[dateStr].version !== version) return prev;
+              return { ...prev, [dateStr]: { ...prev[dateStr], hasFailedSave: true } };
+            });
+            return;
+          }
           setDraftBlocksByDate((prev) => {
             if (!prev[dateStr] || prev[dateStr].version !== version) return prev;
             const copy = { ...prev };

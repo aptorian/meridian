@@ -249,19 +249,20 @@ export default function ConvexMeridianBridge({ renderApp }) {
   }, [pendingWebCalendarTicket, redeemGoogleCalendarTicketAction, userId]);
 
   // Safe merge-import of local offline data on sign-in.
-  // - If a different user's cached local data exists with no offline edits, clear it so it cannot bleed across accounts.
-  // - If this is a first sign-in on this device, a brand-new cloud account, or the user made offline edits while signed out,
-  //   merge local blocks/notes/tags/settings into Convex (without overwriting existing cloud data).
+  // - If a DIFFERENT account's cached local data exists on this device, ALWAYS clear it first
+  //   so Account A's blocks/notes/tags can NEVER be uploaded into Account B (even if offline edits occurred).
+  // - Only import when this is a first sign-in on this device (!lastCloudUserId) or the SAME user
+  //   made offline edits (lastCloudUserId === userId && dirtyOffline).
+  // - Never enable cloud-to-local mirroring until import actually succeeds (keeps local edits intact on failure).
   useEffect(() => {
     if (!userId || plannerState === undefined || plannerState === null) return;
     if (importResolvedForUser === userId || importInFlightForUserRef.current === userId) return;
 
     const lastCloudUserId = readLastCloudUserId();
     const dirtyOffline = isOfflineDirty();
-    const isDifferentAccountWithoutOfflineEdits =
-      Boolean(lastCloudUserId) && lastCloudUserId !== userId && !dirtyOffline;
+    const isDifferentAccount = Boolean(lastCloudUserId) && lastCloudUserId !== userId;
 
-    if (isDifferentAccountWithoutOfflineEdits) {
+    if (isDifferentAccount) {
       clearUserLocalData();
       writeLastCloudUserId(userId);
       importInFlightForUserRef.current = userId;
@@ -276,7 +277,7 @@ export default function ConvexMeridianBridge({ renderApp }) {
       Object.keys(plannerState.blocksByDate || {}).length === 0 &&
       Object.keys(plannerState.notesByColumn || {}).length === 0;
 
-    const shouldConsiderImport = isCloudBrandNew || dirtyOffline || !lastCloudUserId;
+    const shouldConsiderImport = !lastCloudUserId || dirtyOffline || isCloudBrandNew;
     const freshLocalSnapshot = shouldConsiderImport ? readLocalMigrationSnapshot() : null;
 
     if (!freshLocalSnapshot) {
@@ -303,13 +304,26 @@ export default function ConvexMeridianBridge({ renderApp }) {
         importInFlightForUserRef.current = null;
         if (importRetryCount < 2) {
           setTimeout(() => setImportRetryCount((c) => c + 1), 1500);
-        } else {
-          // Do not permanently deadlock cloud sync after bounded retries
-          writeLastCloudUserId(userId);
-          setImportResolvedForUser(userId);
         }
+        // Keep canMirrorCloudToLocal = false when import fails so un-imported
+        // offline edits in localStorage are never overwritten by cloud mirror.
       });
   }, [userId, plannerState, importResolvedForUser, importRetryCount, importLocalSnapshotMutation]);
+
+  // Retry failed local-snapshot import automatically when returning online or refocusing
+  useEffect(() => {
+    if (!userId || importResolvedForUser === userId || importRetryCount < 2) return undefined;
+    const triggerRetry = () => {
+      if (importInFlightForUserRef.current === userId) return;
+      setImportRetryCount(0);
+    };
+    window.addEventListener("online", triggerRetry);
+    window.addEventListener("focus", triggerRetry);
+    return () => {
+      window.removeEventListener("online", triggerRetry);
+      window.removeEventListener("focus", triggerRetry);
+    };
+  }, [userId, importResolvedForUser, importRetryCount]);
 
   const canMirrorCloudToLocal = Boolean(userId && plannerState && importResolvedForUser === userId);
 
@@ -356,6 +370,7 @@ export default function ConvexMeridianBridge({ renderApp }) {
             setCalendarError("One or more Google accounts need to be reconnected.");
           } else {
             setCalendarSyncStatus("idle");
+            setCalendarError(null);
           }
 
           if (!pendingForceSyncRef.current) break;
