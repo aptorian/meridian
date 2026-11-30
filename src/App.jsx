@@ -261,8 +261,12 @@ function MeridianApp({ cloud }) {
       writeAllStoredBlocks(nextAll);
       setLocalBlocksByDate(nextAll);
 
-      if (isCloudActive) {
-        setDraftBlocksByDate((prev) => ({ ...prev, [dateStr]: nextDay }));
+      // Persist whenever signed in (even during brief initial import, Convex's FIFO
+      // mutation queue executes this strictly after `importLocalSnapshot`).
+      if (cloud.user) {
+        if (isCloudActive) {
+          setDraftBlocksByDate((prev) => ({ ...prev, [dateStr]: nextDay }));
+        }
         Promise.resolve(cloud.persistBlockChange(dateStr, nextDay, change)).finally(() => {
           setDraftBlocksByDate((prev) => {
             if (!(dateStr in prev)) return prev;

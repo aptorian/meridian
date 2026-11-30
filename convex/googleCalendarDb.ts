@@ -375,11 +375,12 @@ export const commitCalendarSync = internalMutation({
   }),
   handler: async (ctx, args) => {
     const now = Date.now();
-    const preservedSet = new Set<string>(args.preservedAccountIds);
+    const syncedAccountSet = new Set<string>(args.syncedAccountIds);
 
     // Re-check currently owned accounts and their selected calendars inside
     // this transaction so an in-flight sync can never restore events for an
-    // account that was removed or a calendar that was deselected mid-sync.
+    // account that was removed or a calendar that was deselected mid-sync,
+    // AND never erases events belonging to another account connected mid-sync.
     const liveAccounts = await ctx.db
       .query("googleAccounts")
       .withIndex("by_user", (q) => q.eq("userId", args.userId))
@@ -412,9 +413,12 @@ export const commitCalendarSync = internalMutation({
       }
 
       const freshEvents = (args.activeEventsByDate[date] ?? []).filter(isEventStillAllowed);
+      // Keep existing events for ANY live allowed account that was NOT part of
+      // this run's syncedAccountIds (covers both failed/reconnect accounts AND
+      // newly connected accounts whose sync finished while this run was in flight).
       const keptEvents = existing
         ? existing.events.filter(
-            (ev) => preservedSet.has(ev.accountId) && isEventStillAllowed(ev),
+            (ev) => !syncedAccountSet.has(ev.accountId) && isEventStillAllowed(ev),
           )
         : [];
 

@@ -119,9 +119,6 @@ export default function ConvexMeridianBridge({ renderApp }) {
   const syncRollingWindowAction = useAction(convexApi.googleCalendar.syncRollingWindow);
   const disconnectGoogleAccountAction = useAction(convexApi.googleCalendar.disconnectGoogleAccount);
 
-  // Capture any pre-login offline data synchronously during initial state setup,
-  // BEFORE child effects can mirror an empty cloud state into localStorage.
-  const [pendingLocalImport, setPendingLocalImport] = useState(() => readLocalMigrationSnapshot());
   const [importResolvedForUser, setImportResolvedForUser] = useState(null);
 
   const [authError, setAuthError] = useState(null);
@@ -154,8 +151,11 @@ export default function ConvexMeridianBridge({ renderApp }) {
     window.history.replaceState({}, "", url.pathname + url.search + url.hash);
   }, []);
 
-  // Safe one-time import of pre-captured offline data when signing into a brand-new cloud account.
-  // Never overwrites existing cloud data because `importLocalSnapshot` is strictly insert-only.
+  // Safe one-time import of local offline data when signing into a brand-new cloud account.
+  // Because `canMirrorCloudToLocal` stays false until this resolves, localStorage retains
+  // every edit made before AND during Electron browser sign-in, and we read it fresh right
+  // at import time. Any edit made while the import mutation is in flight queues strictly
+  // after `importLocalSnapshotMutation` on Convex's FIFO mutation queue.
   useEffect(() => {
     if (!userId || plannerState === undefined || plannerState === null) return;
     if (importResolvedForUser === userId || importInFlightForUserRef.current === userId) return;
@@ -165,27 +165,26 @@ export default function ConvexMeridianBridge({ renderApp }) {
       Object.keys(plannerState.blocksByDate || {}).length === 0 &&
       Object.keys(plannerState.notesByColumn || {}).length === 0;
 
-    if (!isCloudBrandNew || !pendingLocalImport) {
+    const freshLocalSnapshot = isCloudBrandNew ? readLocalMigrationSnapshot() : null;
+
+    if (!freshLocalSnapshot) {
       importInFlightForUserRef.current = userId;
       Promise.resolve().then(() => {
         setImportResolvedForUser(userId);
-        setPendingLocalImport(null);
       });
       return;
     }
 
     importInFlightForUserRef.current = userId;
-    importLocalSnapshotMutation(pendingLocalImport)
+    importLocalSnapshotMutation(freshLocalSnapshot)
       .then(() => {
-        setPendingLocalImport(null);
         setImportResolvedForUser(userId);
       })
       .catch((err) => {
         console.error("Failed to import local snapshot:", err);
-        // Keep pendingLocalImport intact and allow retry on next mount rather than wiping localStorage
         importInFlightForUserRef.current = null;
       });
-  }, [userId, plannerState, pendingLocalImport, importResolvedForUser, importLocalSnapshotMutation]);
+  }, [userId, plannerState, importResolvedForUser, importLocalSnapshotMutation]);
 
   const canMirrorCloudToLocal = Boolean(userId && plannerState && importResolvedForUser === userId);
 
@@ -239,8 +238,6 @@ export default function ConvexMeridianBridge({ renderApp }) {
   // Google sign-in (Web redirect or Electron RFC 8252 loopback)
   const handleSignIn = useCallback(async () => {
     setAuthError(null);
-    // Capture latest offline edits made right before clicking "Sign in"
-    setPendingLocalImport(readLocalMigrationSnapshot());
     try {
       if (isElectron && window.electronAPI?.prepareLoopbackAuth) {
         const { sessionId, redirectUri } = await window.electronAPI.prepareLoopbackAuth();
@@ -289,7 +286,6 @@ export default function ConvexMeridianBridge({ renderApp }) {
   const handleSignOut = useCallback(async () => {
     setAuthError(null);
     setCalendarError(null);
-    setPendingLocalImport(null);
     setImportResolvedForUser(null);
     importInFlightForUserRef.current = null;
     try {

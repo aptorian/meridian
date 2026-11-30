@@ -29,10 +29,15 @@ export function useBlockEditing({
   const timelineRef = useRef(null);
   const inputRef = useRef(null);
   const lastGestureEndRef = useRef(0);
+  const gestureChangedRef = useRef(false);
   const latestBlocksRef = useRef(blocks);
+  const latestOnCommitRef = useRef(onCommitChange);
   useEffect(() => {
     latestBlocksRef.current = blocks;
   }, [blocks]);
+  useEffect(() => {
+    latestOnCommitRef.current = onCommitChange;
+  }, [onCommitChange]);
 
   const rangeStartMin = hoursStart * 60;
   const rangeEndMin = hoursEnd * 60;
@@ -79,7 +84,6 @@ export function useBlockEditing({
   // Handle pointer move/up/cancel for active resize or reorder gesture
   useEffect(() => {
     if (!activeGesture) return;
-    let changed = false;
 
     function onPointerMove(e) {
       const pointerMin = getMinFromPointer(e.clientX, e.clientY, "floor");
@@ -116,7 +120,7 @@ export function useBlockEditing({
         if (nextStart === target.startMin && nextEnd === target.endMin) {
           return prev;
         }
-        changed = true;
+        gestureChangedRef.current = true;
         const now = Date.now();
         return prev.map((b) =>
           b.id === target.id ? { ...b, startMin: nextStart, endMin: nextEnd, updatedAt: now } : b
@@ -127,10 +131,12 @@ export function useBlockEditing({
     function onPointerUp() {
       lastGestureEndRef.current = performance.now();
       const gestureBlockId = activeGesture.blockId;
+      const didChange = gestureChangedRef.current;
+      gestureChangedRef.current = false;
       setActiveGesture(null);
-      if (changed && onCommitChange) {
+      if (didChange && latestOnCommitRef.current) {
         const updatedBlock = latestBlocksRef.current.find((b) => b.id === gestureBlockId);
-        onCommitChange(latestBlocksRef.current, { type: "upsert", block: updatedBlock });
+        latestOnCommitRef.current(latestBlocksRef.current, { type: "upsert", block: updatedBlock });
       }
     }
 
@@ -142,7 +148,7 @@ export function useBlockEditing({
       window.removeEventListener("pointerup", onPointerUp);
       window.removeEventListener("pointercancel", onPointerUp);
     };
-  }, [activeGesture, getMinFromPointer, onCommitChange, rangeEndMin, rangeStartMin, setBlocks]);
+  }, [activeGesture, getMinFromPointer, rangeEndMin, rangeStartMin, setBlocks]);
 
   const handleTimelineClick = useCallback(
     (e) => {
@@ -209,6 +215,7 @@ export function useBlockEditing({
       if (!block) return;
       const pointerMin = getMinFromPointer(e.clientX, e.clientY, "floor");
       const offsetMin = edge === "right" ? pointerMin - (block.endMin - SLOT_MINUTES) : pointerMin - block.startMin;
+      gestureChangedRef.current = false;
       setActiveGesture({ type: "resize", blockId, edge, offsetMin });
     },
     [getMinFromPointer, isLocked]
@@ -222,6 +229,7 @@ export function useBlockEditing({
       const block = latestBlocksRef.current.find((b) => b.id === blockId);
       if (!block) return;
       const pointerMin = getMinFromPointer(e.clientX, e.clientY, "floor");
+      gestureChangedRef.current = false;
       setActiveGesture({ type: "reorder", blockId, offsetMin: pointerMin - block.startMin });
     },
     [getMinFromPointer, isLocked]

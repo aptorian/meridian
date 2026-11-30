@@ -508,9 +508,6 @@ async function syncSingleAccount(
           const meetingLink = extractMeetingLink(ev);
 
           for (const seg of segments) {
-            // Never touch or emit into already-frozen dates.
-            if (params.frozenDates.has(seg.date)) continue;
-
             const calendarEvent: CalendarEvent = {
               key: `${account._id}:${cal.id}:${ev.id}:${seg.startMin}`,
               googleEventId: ev.id,
@@ -526,6 +523,8 @@ async function syncSingleAccount(
             };
 
             if (seg.date >= params.activeStart && seg.date <= params.activeEnd) {
+              // Never emit active-window updates into already-frozen dates.
+              if (params.frozenDates.has(seg.date)) continue;
               if (!activeEventsByDate[seg.date]) {
                 activeEventsByDate[seg.date] = [];
               }
@@ -535,6 +534,8 @@ async function syncSingleAccount(
               seg.date >= params.lookbackStart &&
               seg.date < params.activeStart
             ) {
+              // Allow newly connected accounts' one-time lookback events to merge
+              // cleanly into already-frozen dates from earlier accounts.
               if (!lookbackEventsByDate[seg.date]) {
                 lookbackEventsByDate[seg.date] = [];
               }

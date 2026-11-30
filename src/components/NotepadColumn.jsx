@@ -25,6 +25,7 @@ export default function NotepadColumn({
   const saveTimerRef = useRef(null);
   const checkboxModeRef = useRef(false);
   const isDirtyRef = useRef(false);
+  const hasLoadedRef = useRef(false);
   const deferredRemoteHtmlRef = useRef(null);
   const [slashMenu, setSlashMenu] = useState(null);
   const slashRangeRef = useRef(null);
@@ -119,11 +120,12 @@ export default function NotepadColumn({
   useEffect(() => {
     const el = editorRef.current;
     if (!el) return;
-    if (document.activeElement === el && notesVersion > 0) {
-      // Defer remote DOM update while user has focus; apply on blur if clean
+    if (document.activeElement === el && (isDirtyRef.current || hasLoadedRef.current)) {
+      // Defer ANY remote DOM update (including empty clears) while user has focus; apply on blur if clean
       deferredRemoteHtmlRef.current = initialHtml || "";
       return;
     }
+    hasLoadedRef.current = true;
     deferredRemoteHtmlRef.current = null;
     applyHtmlToEditor(initialHtml || "");
   }, [initialHtml, notesVersion, columnKey, applyHtmlToEditor]);
