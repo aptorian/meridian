@@ -1,16 +1,20 @@
-# React + Vite
+# Meridian
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+A calm, minimalist time-blocking planner for web and desktop (macOS & Windows). Horizontal timeline on desktop, vertical timeline on mobile, with per-tag rich-text notepads, upcoming days drawer, live cross-device sync, and multi-account Google Calendar integration.
 
-Currently, two official plugins are available:
+## Development
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Babel](https://babeljs.io/) (or [oxc](https://oxc.rs) when used in [rolldown-vite](https://vite.dev/guide/rolldown)) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
+```bash
+npm install
+npm run dev          # Vite web app (http://localhost:5173)
+npm run dev:electron # Electron desktop app + Vite
+npm test             # Run unit tests (Vitest)
+npm run lint         # ESLint
+npm run build        # Production web build
+```
 
-## React Compiler
+## Configuration
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+Copy `.env.example` to `.env.local` and fill in your deployment values. The app also runs completely offline without any backend configuration using `localStorage`.
 
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+See [docs/plan.md](docs/plan.md) for the current architecture roadmap and [CLAUDE.md](CLAUDE.md) for detailed repo conventions.

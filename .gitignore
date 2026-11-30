@@ -12,9 +12,12 @@ dist
 dist-ssr
 *.local
 .env
+.env.*
+!.env.example
 release/
 
-# Editor directories and files
+# Local agent/editor settings
+.claude/settings.local.json
 .vscode/*
 !.vscode/extensions.json
 .idea
